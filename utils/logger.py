@@ -41,15 +41,17 @@ def _notQuiet(record) -> bool:
 
 
 _logtail_host = os.environ.get("LOGTAIL_HOST")
-logtailHandler = LogtailHandler(
-    source_token = os.environ.get("LOGTAIL_TOKEN"),
-    **( {"host": _logtail_host} if _logtail_host else {} )
-)
-logger.add(
-    logtailHandler,
-    level="INFO",
-    filter=_notQuiet,
-)
+# without a token the shipper would still try to send, and retry, so nothing is shipped then
+if os.environ.get("LOGTAIL_TOKEN"):
+    logtailHandler = LogtailHandler(
+        source_token = os.environ.get("LOGTAIL_TOKEN"),
+        **( {"host": _logtail_host} if _logtail_host else {} )
+    )
+    logger.add(
+        logtailHandler,
+        level="INFO",
+        filter=_notQuiet,
+    )
 logger.add(
     sys.stdout,
     colorize=True,
