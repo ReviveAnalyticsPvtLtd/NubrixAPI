@@ -27,13 +27,15 @@ def beat_ready():
 deadline = monotonic() + 60
 worker_ready = False
 while monotonic() < deadline:
-    if not worker_ready and celeryApp.control.ping(timeout=3):
-        worker_ready = True
+    if not worker_ready:
+        # supervisord runs a default worker and an `imports@` worker; both must answer.
+        names = {name for reply in celeryApp.control.ping(timeout=3) for name in reply}
+        worker_ready = len(names) >= 2 and any(name.startswith("imports@") for name in names)
     if worker_ready and beat_ready():
-        print("Celery worker responded and Beat initialized its schedule", flush=True)
+        print("Both Celery workers responded and Beat initialized its schedule", flush=True)
         break
     sleep(1)
 else:
     if not worker_ready:
-        raise SystemExit("The Celery worker did not respond")
+        raise SystemExit("The default and imports Celery workers did not both respond")
     raise SystemExit("Celery Beat did not initialize its schedule")
