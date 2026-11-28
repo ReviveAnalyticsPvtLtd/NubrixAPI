@@ -8,7 +8,8 @@ The library sends PostgREST requests over HTTP/2. httpcore never checks whether 
 server closed an idle HTTP/2 connection before reusing it, so once the gateway drops
 one, every request multiplexed on it fails with "Server disconnected" and the API
 answers 500. HTTP/1.1 connections are checked before reuse, and each carries one
-request. Reads that still meet a dropped connection are retried once.
+request. Reads that still meet a dropped connection, or that the gateway answers with
+502, 503 or 504, are retried once.
 """
 
 __all__ = ["ReadRetryTransport", "createSupabaseClient"]
@@ -24,17 +25,20 @@ from utils.logger import logger
 # conditional update retried after it succeeded would report that it matched nothing.
 _RETRIED_METHODS = frozenset({"GET", "HEAD"})
 _DROPPED_CONNECTION = (httpx.RemoteProtocolError, httpx.ReadError)
+# The gateway answers these itself when it can't reach the database service, e.g. 503
+# "upstream connect error or disconnect/reset before headers".
+_GATEWAY_FAILURE = frozenset({502, 503, 504})
 
 
 class ReadRetryTransport(httpx.BaseTransport):
-    """Send a read again, once, on a new connection when the server dropped the old one."""
+    """Send a read again, once, when the server dropped the connection or the gateway failed it."""
 
     def __init__(self, transport: httpx.BaseTransport):
         self._transport = transport
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         try:
-            return self._transport.handle_request(request)
+            response = self._transport.handle_request(request)
         except _DROPPED_CONNECTION as exc:
             if request.method not in _RETRIED_METHODS:
                 raise
@@ -42,6 +46,13 @@ class ReadRetryTransport(httpx.BaseTransport):
             logger.warning("Supabase dropped the connection ({}) for {} {}; retrying once",
                            type(exc).__name__, request.method, request.url.path)
             return self._transport.handle_request(request)
+        if request.method in _RETRIED_METHODS and response.status_code in _GATEWAY_FAILURE:
+            response.read()
+            response.close()
+            logger.warning("Supabase gateway answered {} for {} {}; retrying once",
+                           response.status_code, request.method, request.url.path)
+            return self._transport.handle_request(request)
+        return response
 
     def close(self) -> None:
         self._transport.close()
