@@ -61,9 +61,12 @@ def integration():
 def sandbox():
     run_suite("sandbox", (
         "test_sandbox_storage_reads", "test_sandbox_run_limits", "test_sandbox_seccomp", "test_stored_tables",
+        "test_sql_sandbox", "test_run_filters_in_sandbox", "test_chart_eval", "test_convert_saved_widgets",
     ), allowed_skips=(
         "test.test_sandbox_storage_reads.test_sameUidRunsNeedAnExplicitOptIn",
         "test.test_sandbox_storage_reads.test_parentThatCantChangeUidRefusesToRunWhenTheImageRequiresIt",
+        # Needs more than 11 CPUs; standard GitHub runners have 4.
+        "test.test_sql_sandbox.test_duckdbThreadPoolFitsUnderATightProcessLimit",
     ))
 
 

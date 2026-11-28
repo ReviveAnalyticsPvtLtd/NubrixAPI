@@ -37,7 +37,7 @@ The default Docker target is `runtime`, which installs locked runtime dependenci
 | --- | --- |
 | `unit` | Default pytest suite with JUnit results and line and branch coverage for `api/`, `nubrix/`, and `utils/`. |
 | `integration` | Disposable PostgreSQL and Redis, including pricing catalog queries, credit recovery, website visits, and the migration rehearsal. All selected cases must run. |
-| `sandbox-isolation` | Linux sandbox tests in the test image. The two cases that require a non-root parent can skip. |
+| `sandbox-isolation` | Linux sandbox tests in the test image. The two cases that require a non-root parent can skip, and so can the DuckDB process-limit case on machines with 11 or fewer CPUs. |
 | `release-smoke` | Boots the release image and checks `/readyz`, the Celery worker, and Beat. |
 | `backend-required` | Shows whether all four jobs passed. Merge requirements are configured separately in GitHub. |
 
