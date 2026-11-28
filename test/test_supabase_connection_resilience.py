@@ -8,6 +8,7 @@ from jose import jwt
 from supabase import ClientOptions
 
 from test.test_user_access_enforcement import FakeClient
+import utils.supabaseClient as supabaseClient
 from utils.supabaseClient import ReadRetryTransport, createSupabaseClient
 
 
@@ -95,14 +96,15 @@ class GatewayTransport(httpx.BaseTransport):
         return httpx.Response(status, headers=headers, stream=body, request=request)
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("status", [502, 503, 504])
-def test_read_is_retried_once_when_the_gateway_fails_it(status):
+def test_read_is_retried_once_when_the_gateway_fails_it(status, method):
     inner = GatewayTransport(status)
 
-    response = send(ReadRetryTransport(inner), "GET")
+    response = send(ReadRetryTransport(inner), method)
 
     assert response.status_code == 200
-    assert inner.methods == ["GET", "GET"]
+    assert inner.methods == [method, method]
     assert inner.bodies[0].closed  # the failed answer gives its connection back
 
 
@@ -179,16 +181,29 @@ def test_query_builder_read_survives_a_dropped_connection():
     assert flaky.methods == ["GET", "GET"]
 
 
-def test_session_lookup_survives_a_gateway_503():
-    # 7 Nov: one gateway 503 on the session check's Sessions read answered the request 500.
+class WarningRecorder:
+    # Several test modules replace utils.logger in sys.modules, so the test records through the module's own name.
+    def __init__(self):
+        self.lines = []
+
+    def warning(self, message, *args):
+        self.lines.append(message.format(*args))
+
+
+def test_session_lookup_survives_a_gateway_503(monkeypatch):
+    # 7 Nov 2026: one gateway 503 on the session check's Sessions read answered the request 500.
     client = resilientClient()
     gateway = GatewayTransport(503)
     client.postgrest.session._transport._transport = gateway
+    recorder = WarningRecorder()
+    monkeypatch.setattr(supabaseClient, "logger", recorder)
 
-    rows = client.table("Sessions").select("*").eq("accessToken", "token").limit(1).execute().data
+    rows = client.table("Sessions").select("*").eq("accessToken", "secret-session-token").limit(1).execute().data
 
     assert rows == [{"ok": True}]
     assert gateway.methods == ["GET", "GET"]
+    assert len(recorder.lines) == 1 and "503" in recorder.lines[0] and "/rest/v1/Sessions" in recorder.lines[0]
+    assert "secret-session-token" not in recorder.lines[0]  # the query string carries the session token
 
 
 def test_query_builder_update_is_not_retried():
