@@ -94,7 +94,7 @@ def test_paginates_on_same_origin_and_preserves_text_ids(restPull, config, provi
     (page([{"id": "0008", "amount": 12}], "two"), "REPEATED_CURSOR"),
     ((200, b'{"data":', {}), "INVALID_JSON"),
     (page([{"id": "0008", "amount": True}]), "INVALID_RECORD"),
-    ((200, b'{"data":{"orders":[]}}', {}), "INVALID_CURSOR"),
+    ((200, b'{"data":{"orders":[],"next":{"page":3}}}', {}), "INVALID_CURSOR"),
     ((302, b"", {"Location": "https://somewhere-else.example.test"}), "UNEXPECTED_REDIRECT"),
 ])
 def test_failed_last_page_does_not_return_partial_data(restPull, config, provider, lastPage, code):
@@ -104,6 +104,61 @@ def test_failed_last_page_does_not_return_partial_data(restPull, config, provide
         restPull.extract(config, "integration-secret")
     assert failure.value.code == code
     assert len(requests) == 2
+
+
+def test_last_page_without_cursor_key_ends_pagination(restPull, config, provider):
+    replies, requests = provider
+    replies.extend([page([{"id": "0007", "amount": 9}], "two"), (200, b'{"data":{"orders":[{"id":"0008","amount":12}]}}', {})])
+    assert restPull.extract(config, "integration-secret") == [
+        {"order_id": "0007", "total": 9}, {"order_id": "0008", "total": 12},
+    ]
+    assert len(requests) == 2
+
+
+def test_cursor_path_with_missing_parent_is_refused(restPull, config, provider):
+    replies, _ = provider
+    config["nextCursorPath"] = "meta.next"
+    replies.append(page([{"id": "0007", "amount": 9}], "two"))
+    with pytest.raises(restPull.IngestionError) as failure:
+        restPull.extract(config, "integration-secret")
+    assert failure.value.code == "INVALID_CURSOR"
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("2025-09-25T20:01:26.006027019Z", "2025-09-25T20:01:26.006027+00:00"),
+    ("2025-09-25 20:01:26", "2025-09-25T20:01:26+00:00"),
+    ("2026-11-28T00:00:00.000", "2026-11-28T00:00:00+00:00"),
+    ("2025-09-25T20:01:26+05:30", "2025-09-25T14:31:26+00:00"),
+])
+def test_timestamps_accept_common_provider_formats(restPull, config, provider, value, expected):
+    replies, _ = provider
+    config["columns"] = [{"name": "at", "path": "at", "type": "timestamp"}]
+    replies.append(page([{"at": value}]))
+    assert restPull.extract(config, "integration-secret") == [{"at": expected}]
+
+
+@pytest.mark.parametrize("value", ["2025-09-25", "2025-13-01T00:00:00Z", "2025-09-25T20:01:26.1234567890Z", "yesterday"])
+def test_timestamps_refuse_ambiguous_values(restPull, config, provider, value):
+    replies, _ = provider
+    config["columns"] = [{"name": "at", "path": "at", "type": "timestamp"}]
+    replies.append(page([{"at": value}]))
+    with pytest.raises(restPull.IngestionError) as failure:
+        restPull.extract(config, "integration-secret")
+    assert failure.value.code == "INVALID_RECORD"
+
+
+def test_requests_identify_the_client(restPull, config, provider):
+    replies, requests = provider
+    replies.append(page([{"id": "0007", "amount": 9}]))
+    restPull.extract(config, "integration-secret")
+    assert requests[0][4]["User-Agent"].startswith("Nubrix")
+
+
+def test_credential_header_cannot_replace_user_agent(restPull, config, provider):
+    config["authHeader"] = "User-Agent"
+    with pytest.raises(restPull.IngestionError) as failure:
+        restPull.validateConfig(config)
+    assert failure.value.code == "INVALID_CONFIG"
 
 
 def test_refuses_internal_answer_even_when_dns_has_a_public_peer(restPull, config, provider, monkeypatch):

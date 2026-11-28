@@ -30,12 +30,13 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 _PATH_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,127}\Z")
 _HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}\Z")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
-_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z")
+_TIMESTAMP = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})?\Z")
+_USER_AGENT = "Nubrix-Ingestion/1.0"
 _TYPES = frozenset({"string", "integer", "number", "boolean", "date", "timestamp"})
 _SECRET_PARAMS = frozenset({"token", "accesstoken", "refreshtoken", "apikey", "key", "password", "passwd",
                             "secret", "clientsecret", "signature", "authorization", "credential"})
 _RESERVED_HEADERS = frozenset({"host", "connection", "content-length", "transfer-encoding", "te", "trailer",
-                               "upgrade", "expect", "accept", "accept-encoding", "cookie", "forwarded"})
+                               "upgrade", "expect", "accept", "accept-encoding", "cookie", "forwarded", "user-agent"})
 _NATIVE_IPV6 = ipaddress.IPv6Network("2000::/3")
 _IPV6_TRANSITION = (ipaddress.IPv6Network("2001::/32"), ipaddress.IPv6Network("2002::/16"))
 _DNS_SLOTS = threading.BoundedSemaphore(8)
@@ -309,8 +310,13 @@ def _mapValue(value, column):
         try:
             if columnType == "date" and _DATE.fullmatch(value):
                 return date.fromisoformat(value).isoformat()
-            if columnType == "timestamp" and _TIMESTAMP.fullmatch(value):
-                return datetime.fromisoformat(value).astimezone(timezone.utc).isoformat()
+            if columnType == "timestamp" and (match := _TIMESTAMP.fullmatch(value)):
+                day, clock, fraction, zone = match.groups()
+                # Parquet keeps microseconds, so nanosecond digits are truncated. No zone means UTC.
+                parsed = datetime.fromisoformat(f"{day}T{clock}{'.' + fraction[:6] if fraction else ''}{zone or ''}")
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed.astimezone(timezone.utc).isoformat()
         except (ValueError, OverflowError):
             pass
     raise IngestionError("INVALID_RECORD")
@@ -329,6 +335,11 @@ def _finiteFloat(value):
 
 def _nextCursor(payload, path, seen):
     value = _getPath(payload, path)
+    if value is _MISSING:
+        # Many APIs drop the cursor key on their last page. A missing parent still means a wrong path.
+        if isinstance(_getPath(payload, path.rpartition(".")[0]), dict):
+            return None
+        raise IngestionError("INVALID_CURSOR")
     if value is None or value == "":
         return None
     if type(value) is int:
@@ -352,7 +363,7 @@ def extract(config: dict, secret: str, *, preview: bool = False) -> list[dict]:
             or any(not 33 <= ord(char) <= 126 for char in secret)):
         raise IngestionError("INVALID_CREDENTIAL")
     header = config.get("authHeader", "Authorization")
-    headers = {"Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close",
+    headers = {"Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close", "User-Agent": _USER_AGENT,
                header: f"Bearer {secret}" if header.lower() == "authorization" else secret}
     deadline = time.monotonic() + RUN_SECONDS
     nextPath = config.get("nextCursorPath")
