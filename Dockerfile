@@ -16,7 +16,8 @@ RUN pip install --no-cache-dir uv==0.13.10
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 
 COPY pyproject.toml uv.lock .python-version ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project
+# Railway rejects cache mounts without its own service-id prefix, so this builds without one.
+RUN uv sync --locked --no-dev --no-install-project --no-cache
 ENV PATH="/app/.venv/bin:$PATH"
 
 # Sandbox runs live here. Setting this also makes a separate uid per run mandatory.
@@ -39,7 +40,7 @@ FROM base AS test
 RUN apt-get update && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/* \
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --group dev --no-install-project
+RUN uv sync --locked --group dev --no-install-project --no-cache
 COPY . .
 RUN sed -i 's/\r$//' /app/startup.sh && chmod +x /app/startup.sh && git init --quiet
 
