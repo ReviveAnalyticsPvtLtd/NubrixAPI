@@ -375,3 +375,11 @@ def test_shortTextCardKeepsTheTextWhenTheRunShowsSomethingElse(monkeypatch, valu
     service.exportToDashboard(_details("21.37M"))
 
     assert _saved(service)["data"] == "21.37M"
+
+
+def test_aValueThatRoundsToTenThousandIsExportedAsItsNumber(monkeypatch):
+    service, _, _, _ = _setup(monkeypatch, 9999.996)
+
+    service.exportToDashboard(_details("10K"))
+
+    assert _saved(service)["data"] == 9999.996

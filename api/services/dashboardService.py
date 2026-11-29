@@ -429,7 +429,7 @@ class DashboardService:
         the same text. A re-run returns the query's own type, and the client shows
         a number with thousands separators and text as it is. So a card whose text could be a number is run once, the way
         a filter re-runs it but with no filters, and the number is saved only when the run gives a number equal to the
-        text. The run uses `cardCheckManager`: the Panel's 35 s, and no wait for a slot. Anything else keeps the text,
+        text or shown as that same card text. The run uses `cardCheckManager`: the Panel's 35 s, and no wait for a slot. Anything else keeps the text,
         exactly as before: text `String(number)` never gives, a text value, a run that fails, times out or gives another
         value (the data changed since the Panel ran), a busy sandbox, and a card with no code to run. Nothing else is
         taken from the run.

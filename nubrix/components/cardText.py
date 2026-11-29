@@ -33,7 +33,8 @@ def formatCardValue(value: object) -> object:
     if not isfinite(magnitude):
         return value
     tier = 0
-    if magnitude >= _SHORTEN_FROM:
+    # Compared after rounding, so 9,999.996 is "10K" like 10,000 and never "10,000".
+    if float(f"{magnitude:.2f}") >= _SHORTEN_FROM:
         tier = 1
         # Move up a unit while rounding would show 1,000 of this one (999,999 is "1M", not "1,000K").
         while tier < len(_UNITS) - 1 and float(f"{magnitude / 1000 ** tier:.2f}") >= 1000:
