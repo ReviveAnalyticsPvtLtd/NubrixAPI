@@ -268,11 +268,13 @@ def test_unreadableTableListKeepsTheText(monkeypatch):
     renderer.assert_not_called()
 
 
-@pytest.mark.parametrize("text", ["Brazil", "", "N/A", "NaN", "Infinity", "-Infinity", "1,234", " 12", "12 ", "+12",
+@pytest.mark.parametrize("text", ["Brazil", "", "N/A", "NaN", "Infinity", "-Infinity", "1,23", "1234,5", " 12", "12 ", "+12",
                                   "0x1f", "1_000", "-0", "00123", "01", "1.50", "1.0", "12.", ".5", "1e+05", "1E+21",
-                                  "1e21", "0e+5", "12e+21", "1.5e-07"])
+                                  "1e21", "0e+5", "12e+21", "1.5e-07", "21.370M", "21.37m", "1.5 M", "9K",
+                                  "1,000.5K", "-0K", "0.5K"])
 def test_textThatStringNeverGivesForANumberIsNotRun(monkeypatch, text):
-    """Only the text `String(number)` gives is run, so a number is saved only where the user saw that number."""
+    """Only text a card shows for a number (`String(number)` or the short form) is run, so a number is saved only
+    where the user saw that number."""
     service, manager, renderer, _ = _setup(monkeypatch, 12)
 
     service.exportToDashboard(_details(text))
@@ -351,3 +353,33 @@ def test_exportRouteRunsOffTheEventLoop(monkeypatch):
 
     assert response.status_code == 200 and response.json() == {"status": "SUCCESS", "widgetId": "w1"}
     assert seen["onLoop"] is False
+
+
+@pytest.mark.parametrize("form", ["python", "request"])
+@pytest.mark.parametrize("text, value", [("21.37M", 21_371_131.69), ("99.44K", 99_441), ("1,234", 1234),
+                                         ("26.43", 26.4315), ("-1.5M", -1_500_000), ("1,000T", 1e15)])
+def test_shortTextCardIsSavedAsTheNumberItsQueryGives(monkeypatch, form, text, value):
+    """Reporting shows a card as short text, so the client exports that text; the run recovers the number."""
+    service, _, _, _ = _setup(monkeypatch, value)
+
+    service.exportToDashboard(_details(text, PYTHON if form == "python" else None))
+
+    saved = _saved(service)["data"]
+    assert saved == value and type(saved) is type(value)
+
+
+@pytest.mark.parametrize("value", [21_380_000, 2137, "21.37M", None])
+def test_shortTextCardKeepsTheTextWhenTheRunShowsSomethingElse(monkeypatch, value):
+    service, _, _, _ = _setup(monkeypatch, value)
+
+    service.exportToDashboard(_details("21.37M"))
+
+    assert _saved(service)["data"] == "21.37M"
+
+
+def test_aValueThatRoundsToTenThousandIsExportedAsItsNumber(monkeypatch):
+    service, _, _, _ = _setup(monkeypatch, 9999.996)
+
+    service.exportToDashboard(_details("10K"))
+
+    assert _saved(service)["data"] == 9999.996

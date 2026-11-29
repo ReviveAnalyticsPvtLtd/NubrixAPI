@@ -12,6 +12,7 @@ __all__ = ["router"]
 from utils.exceptionHandler import CustomException, raiseHttpException
 import asyncio
 from api.services.dashboardService import dashboardService
+from nubrix.components.cardText import pageWithCardText
 from fastapi.responses import ORJSONResponse
 from fastapi import APIRouter, Depends
 from api.commons import requireProductAccess, requireProjectOwner, requireTrialOrAbove, UserContext
@@ -100,7 +101,7 @@ async def getData(details: GetData, user: UserContext = Depends(requireProductAc
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
         pageInfo = await asyncio.to_thread(dashboardService.getData, details = details)
-        return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "pageData": pageInfo})
+        return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "pageData": pageWithCardText(pageInfo)})
     except CustomException as e:
         raiseHttpException(e)
     
@@ -119,7 +120,7 @@ async def editWidgetPosition(details: EditWidgetPosition, user: UserContext = De
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
         pageInfo = dashboardService.editWidgetPosition(details = details)
-        return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "pageData": pageInfo})
+        return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "pageData": pageWithCardText(pageInfo)})
     except CustomException as e:
         raiseHttpException(e)
 

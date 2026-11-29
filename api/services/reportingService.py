@@ -854,8 +854,6 @@ class ReportingService:
                 chartType = chart_output.get("chartType")
                 data = chart_output.get("data")
                 if chartType == "card":
-                    if isinstance(data, (int, float)):
-                        data = float(f"{data:.2f}")
                     newWidgets.append({
                         "id": widgetId,
                         "chartType": chartType,
