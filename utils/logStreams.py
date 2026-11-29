@@ -1,7 +1,7 @@
 """Standard-library logging config that writes records below ERROR to stdout and ERROR and above to stderr.
 
 Railway tags every stderr line as an error, so Celery, gunicorn and uvicorn INFO lines on stderr showed up as
-false errors (ISS-003). Celery takes this through its `setup_logging` signal and gunicorn through
+false errors. Celery takes this through its `setup_logging` signal and gunicorn through
 `gunicorn.conf.py`.
 """
 

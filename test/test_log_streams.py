@@ -1,4 +1,4 @@
-"""Celery, gunicorn and uvicorn write lines below ERROR to stdout and errors to stderr (ISS-003).
+"""Celery, gunicorn and uvicorn write lines below ERROR to stdout and errors to stderr.
 
 Railway tags every stderr line as an error. Each check runs in a child process, because pytest captures streams
 and the logging setup is process-wide.

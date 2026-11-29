@@ -48,7 +48,7 @@ celeryApp = Celery(APP_NAME, broker=_redisUrl, backend=_redisUrl)
 
 @setup_logging.connect
 def _logBelowErrorToStdout(loglevel, format, **_):
-    """Celery logs to stderr by default, which Railway tags as an error even for INFO (ISS-003)."""
+    """Celery logs to stderr by default, which Railway tags as an error even for INFO."""
     dictConfig(logConfig(loglevel, format))
 
 
