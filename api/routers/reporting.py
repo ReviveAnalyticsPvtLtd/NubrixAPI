@@ -21,6 +21,7 @@ from utils.exceptionHandler import CustomException, raiseHttpException
 import asyncio
 from api.models import GenerateChartInput, PanelChartDetails, GenerateChartsInParallel, SaveQuery, DeleteQuery
 from api.services.reportingService import reportingService
+from nubrix.components.cardText import pageWithCardText, withCardText
 from fastapi.responses import ORJSONResponse
 from fastapi import APIRouter, Depends
 from api.commons import requireProductAccess, requireCredits, requireProjectOwner, requireTrialOrAbove, UserContext
@@ -48,6 +49,8 @@ async def generateChart(chartDetails: GenerateChartInput, user: UserContext = De
     await asyncio.to_thread(requireProjectOwner, chartDetails.projectId, user)
     try:
         response = await reportingService.generateChart(chartDetails=chartDetails, userId=user.userId)
+        if isinstance(response, dict) and "finalOutput" in response:
+            response = {**response, "finalOutput": withCardText(response["finalOutput"])}
         return ORJSONResponse(status_code = 200, content = response)
     except CustomException as e:
         raiseHttpException(e)
@@ -70,7 +73,7 @@ async def generatePanelChart(panelChartDetails: PanelChartDetails, user: UserCon
     await asyncio.to_thread(requireProjectOwner, panelChartDetails.projectId, user)
     try:
         response = await reportingService.generatePanelChart(panelChartDetails = panelChartDetails)
-        return ORJSONResponse(status_code = 200, content = response)
+        return ORJSONResponse(status_code = 200, content = withCardText(response))
     except CustomException as e:
         raiseHttpException(e)
     
@@ -92,7 +95,7 @@ async def generateAndExportChartsInParallel(details: GenerateChartsInParallel, u
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
         response = await reportingService.generateChartsInParallel(details=details, userId=user.userId)
-        return ORJSONResponse(status_code = 200, content = {"message": "Charts generated successfully", "pageData": response})
+        return ORJSONResponse(status_code = 200, content = {"message": "Charts generated successfully", "pageData": pageWithCardText(response)})
     except CustomException as e:
         raiseHttpException(e)
 

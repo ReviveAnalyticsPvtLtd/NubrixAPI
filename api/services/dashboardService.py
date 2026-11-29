@@ -23,6 +23,7 @@ from utils.storedTables import decodeStoredTable, tableReadException, tableWrite
 from utils.logger import logger
 from utils.mapPointLabels import ensureScatterMapPointLabels
 from api.commons import client
+from nubrix.components.cardText import formatCardValue, isCardText
 from nubrix.components.chartBuilder import emptyChart
 from nubrix.components.chartEngine import renderChartRequest
 from nubrix.components.chartRequest import decodeGeneratedCode
@@ -423,7 +424,9 @@ class DashboardService:
         The value to save for an exported card: the number its query gives, when the client sent it as that number's text.
 
         The client exports a card's value with `String(value)`, so the number 48213 and a text value "48213" (a year or
-        an id the query returns as text) arrive the same way. A re-run returns the query's own type, and the client shows
+        an id the query returns as text) arrive the same way. A number the backend sent as card text ("21.37M",
+        "4,512"; see `formatCardValue`) arrives as that text, and is saved as the number when the run's number shows as
+        the same text. A re-run returns the query's own type, and the client shows
         a number with thousands separators and text as it is. So a card whose text could be a number is run once, the way
         a filter re-runs it but with no filters, and the number is saved only when the run gives a number equal to the
         text. The run uses `cardCheckManager`: the Panel's 35 s, and no wait for a slot. Anything else keeps the text,
@@ -439,7 +442,10 @@ class DashboardService:
             object: The data to save.
         """
         text = details.data
-        if details.chartType != "card" or not isinstance(text, str) or not _NUMBER_TEXT.fullmatch(text):
+        if details.chartType != "card" or not isinstance(text, str):
+            return text
+        plainNumber = _NUMBER_TEXT.fullmatch(text) is not None
+        if not plainNumber and not isCardText(text):
             return text
         widget = {"id": widgetId, "chartType": "card", "generatedCode": details.generatedCode}
         if not details.generatedCode.strip() or not self._isRerunnable(widget):
@@ -456,7 +462,7 @@ class DashboardService:
         # isfinite only on a float: on an int above about 1.8e308 it raises OverflowError.
         if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not isfinite(value)):
             return text
-        if float(text) != value:
+        if formatCardValue(value) != text and not (plainNumber and float(text) == value):
             return text
         return value
 
