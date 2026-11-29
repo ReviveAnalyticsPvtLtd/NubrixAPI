@@ -123,3 +123,39 @@ def test_movingAWidgetShowsCardsAsShortText(dashboardClient, monkeypatch):
                                    json={"projectId": "p1", "pageId": "pg", "pageName": "n", "widgets": []})
 
     assert response.json()["pageData"]["widgets"] == [{**CARD, "data": "21.37M"}]
+
+
+def test_kpiBatchSavesTheExactNumber(monkeypatch):
+    """The batch saves a card's number as its query gave it (64.761692, the int 7043); only the screen rounds."""
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+
+    from api.models import GenerateChartsInParallel
+    from api.services import reportingService as rs
+
+    values = {"average charge": 64.761692, "customers": 7043}
+
+    def chartFor(metadata, projectId, query, userId=None, mode=None):
+        return {"finalOutput": {"chartType": "card", "title": query, "label": query, "data": values[query]},
+                "generatedCode": "code"}
+
+    service = object.__new__(rs.ReportingService)
+    service._getProjectMetadata = AsyncMock(return_value={})
+    service._projectMetadataUrl = lambda projectId, name: name
+    page = {"name": "KPIs", "isAutomatic": True, "widgets": []}
+    service._fetchJson = AsyncMock(side_effect=lambda name: {"insights": []} if name == "insights.json" else {"pg": page})
+    service.client = MagicMock()
+    service.client.storage.from_.return_value.list.return_value = [{"name": "dashboardConfig.json"}]
+    monkeypatch.setattr(rs.ReportingService, "_generateSingleChartForParallel", staticmethod(chartFor))
+    monkeypatch.setattr(rs, "initParallelWorkflow", lambda mode: None)
+    monkeypatch.setattr(rs, "chartEngineMode", lambda: "on")
+    monkeypatch.setattr(rs, "updateProjectModifiedAt", lambda *_: None)
+
+    asyncio.run(service.generateChartsInParallel(GenerateChartsInParallel(projectId="p1", inputQueries=list(values))))
+
+    uploads = service.client.storage.from_.return_value.upload.call_args_list
+    saved = json.loads(next(c.kwargs["file"] for c in uploads if c.kwargs["path"].endswith("dashboardConfig.json")))
+    data = {w["title"]: w["data"] for w in saved["pg"]["widgets"]}
+    assert data == values
+    assert type(data["customers"]) is int
