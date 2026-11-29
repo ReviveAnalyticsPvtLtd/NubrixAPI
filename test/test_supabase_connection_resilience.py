@@ -8,6 +8,7 @@ from jose import jwt
 from supabase import ClientOptions
 
 from test.test_user_access_enforcement import FakeClient
+import utils.supabaseClient as supabaseClient
 from utils.supabaseClient import ReadRetryTransport, createSupabaseClient
 
 
@@ -62,6 +63,80 @@ def test_write_is_never_retried(method):
     assert inner.methods == [method]
 
 
+class ClosableBody(httpx.SyncByteStream):
+    def __init__(self, body):
+        self.body = body
+        self.closed = False
+
+    def __iter__(self):
+        yield self.body
+
+    def close(self):
+        self.closed = True
+
+
+class GatewayTransport(httpx.BaseTransport):
+    """Answers each request with the next status in `statuses`, the way the gateway answers when it can't reach the database."""
+
+    def __init__(self, *statuses):
+        self.statuses = list(statuses)
+        self.methods = []
+        self.bodies = []
+
+    def handle_request(self, request):
+        self.methods.append(request.method)
+        status = self.statuses.pop(0) if self.statuses else 200
+        if status == 200:
+            body = ClosableBody(b'[{"ok": true}]')
+            headers = {"Content-Type": "application/json"}
+        else:
+            body = ClosableBody(b"upstream connect error or disconnect/reset before headers. reset reason: connection termination")
+            headers = {"Content-Type": "text/plain"}
+        self.bodies.append(body)
+        return httpx.Response(status, headers=headers, stream=body, request=request)
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_read_is_retried_once_when_the_gateway_fails_it(status, method):
+    inner = GatewayTransport(status)
+
+    response = send(ReadRetryTransport(inner), method)
+
+    assert response.status_code == 200
+    assert inner.methods == [method, method]
+    assert inner.bodies[0].closed  # the failed answer gives its connection back
+
+
+def test_gateway_failure_is_retried_only_once():
+    inner = GatewayTransport(503, 503)
+
+    response = send(ReadRetryTransport(inner), "GET")
+
+    assert response.status_code == 503
+    assert inner.methods == ["GET", "GET"]
+
+
+@pytest.mark.parametrize("status", [400, 401, 404, 500])
+def test_other_error_answers_are_not_retried(status):
+    inner = GatewayTransport(status)
+
+    response = send(ReadRetryTransport(inner), "GET")
+
+    assert response.status_code == status
+    assert inner.methods == ["GET"]
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH", "PUT", "DELETE"])
+def test_write_is_never_retried_after_a_gateway_failure(method):
+    inner = GatewayTransport(503)
+
+    response = send(ReadRetryTransport(inner), method)
+
+    assert response.status_code == 503
+    assert inner.methods == [method]
+
+
 def resilientClient():
     return createSupabaseClient(
         os.environ["SUPABASE_URL"],
@@ -104,6 +179,31 @@ def test_query_builder_read_survives_a_dropped_connection():
 
     assert rows == [{"ok": True}]
     assert flaky.methods == ["GET", "GET"]
+
+
+class WarningRecorder:
+    # Several test modules replace utils.logger in sys.modules, so the test records through the module's own name.
+    def __init__(self):
+        self.lines = []
+
+    def warning(self, message, *args):
+        self.lines.append(message.format(*args))
+
+
+def test_session_lookup_survives_a_gateway_503(monkeypatch):
+    # 7 Nov 2026: one gateway 503 on the session check's Sessions read answered the request 500.
+    client = resilientClient()
+    gateway = GatewayTransport(503)
+    client.postgrest.session._transport._transport = gateway
+    recorder = WarningRecorder()
+    monkeypatch.setattr(supabaseClient, "logger", recorder)
+
+    rows = client.table("Sessions").select("*").eq("accessToken", "secret-session-token").limit(1).execute().data
+
+    assert rows == [{"ok": True}]
+    assert gateway.methods == ["GET", "GET"]
+    assert len(recorder.lines) == 1 and "503" in recorder.lines[0] and "/rest/v1/Sessions" in recorder.lines[0]
+    assert "secret-session-token" not in recorder.lines[0]  # the query string carries the session token
 
 
 def test_query_builder_update_is_not_retried():

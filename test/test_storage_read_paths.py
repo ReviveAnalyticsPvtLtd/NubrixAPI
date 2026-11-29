@@ -126,6 +126,26 @@ def test_createDataBlendKeepsExistingBlends(storage, client):
     _assertAuthenticated(storage, "blendConfig.json")
 
 
+def test_deleteDataBlendRemovesOnlyThatBlend(storage, client):
+    storage.putJson(PROJECT, "blendConfig.json", {"keep": {"tables": ["a"]}, "drop": {"tables": ["b"]}})
+
+    blendModule.blendService.deleteDataBlend(types.SimpleNamespace(projectId=PROJECT, blendName="drop"))
+
+    assert client.uploads["blendConfig.json"] == {"keep": {"tables": ["a"]}}
+
+
+@pytest.mark.parametrize("blends", [None, {"keep": {"tables": ["a"]}}])
+def test_deleteDataBlendAnswers404ForAnUnknownBlend(storage, client, blends):
+    if blends is not None:
+        storage.putJson(PROJECT, "blendConfig.json", blends)
+
+    with pytest.raises(CustomException) as failure:
+        blendModule.blendService.deleteDataBlend(types.SimpleNamespace(projectId=PROJECT, blendName="drop"))
+
+    assert failure.value.statusCode == 404
+    assert client.uploads == {}
+
+
 def test_getDataSourcesReadsBlendsAndMetadata(storage, client):
     storage.putJson(PROJECT, "blendConfig.json", {"b1": {"tables": ["a"], "joinTypes": [], "blendOn": []}})
     storage.putJson(PROJECT, "metadata.json", {"a": {"isActive": True}})
@@ -267,7 +287,7 @@ def test_deleteTableRemovesItFromStoredMetadata(storage, client):
 def test_attributeInfoReadsTheParquetSchema(storage, client):
     storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1, 2, 3]}))
 
-    info, shape = managementModule.managementService._attributeInfoFunc(PROJECT, "sales")
+    info, shape, _ = managementModule.managementService._attributeInfoFunc(PROJECT, "sales")
 
     assert shape == [3, 1] and "amount" in info
     _assertAuthenticated(storage, "sales.parquet")
@@ -281,7 +301,7 @@ def test_attributeInfoDecodesOneRowForItsSample(storage, client, monkeypatch):
 
     monkeypatch.setattr(pq.ParquetFile, "read_row_group", refuse)
 
-    info, _ = managementModule.managementService._attributeInfoFunc(PROJECT, "sales")
+    info, *_ = managementModule.managementService._attributeInfoFunc(PROJECT, "sales")
 
     assert "SAMPLE ROW:\n" in info
 
@@ -289,7 +309,7 @@ def test_attributeInfoDecodesOneRowForItsSample(storage, client, monkeypatch):
 def test_attributeInfoSaysSoWhenATableHasNoRows(storage, client):
     storage.put(PROJECT, "sales.parquet", _parquet({"amount": pl.Series([], dtype=pl.Int64)}))
 
-    info, shape = managementModule.managementService._attributeInfoFunc(PROJECT, "sales")
+    info, shape, _ = managementModule.managementService._attributeInfoFunc(PROJECT, "sales")
 
     assert shape == [0, 1]
     assert "SAMPLE ROW: (no rows)\n" in info
@@ -339,6 +359,18 @@ def test_getInsights(storage, client):
 
     assert managementModule.managementService.getInsights(PROJECT) == {"insights": [{"id": 1}]}
     _assertAuthenticated(storage, "insights.json")
+
+
+def test_getInsightsIsEmptyBeforeKpisAreGenerated(storage, client):
+    assert managementModule.managementService.getInsights(PROJECT) == {"insights": []}
+
+
+def test_getInsightsStillFailsWhenStorageRefusesTheRead(storage, client, monkeypatch):
+    storage.putJson(PROJECT, "insights.json", {"insights": [{"id": 1}]})
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+
+    with pytest.raises(CustomException):
+        managementModule.managementService.getInsights(PROJECT)
 
 
 def test_generateMetadataKeepsStoredMetadataWhenNothingChanged(storage, client):

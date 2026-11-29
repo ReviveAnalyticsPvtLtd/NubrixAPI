@@ -33,9 +33,7 @@ def test_managed_catalog_exists_without_legacy_metadata(monkeypatch):
     monkeypatch.setattr(catalog, "_readManagedRows", lambda projectId, tableName=None: [versionRow(V1, 2)])
 
     def missing(*args):
-        error = projectStorage.StorageReadError("Missing metadata")
-        error.statusCode = 404
-        raise error
+        raise projectStorage.StorageObjectNotFound("Missing metadata")
 
     monkeypatch.setattr(projectStorage, "readJson", missing)
     entry = catalog.readProjectCatalog(PROJECT)[TABLE]
@@ -150,7 +148,7 @@ def test_managed_spooling_and_arrow_reads_bypass_legacy_cache(tmp_path, monkeypa
     assert initMethods._load_table(PROJECT, TABLE) == f"{TABLE}--{'2' * 32}.snapshot".encode()
 
 
-def test_dashboard_rerun_reports_version_used_and_preserves_saved_widget_on_failure(monkeypatch):
+def test_dashboard_rerun_reports_version_used_and_keeps_saved_widget_on_failure(monkeypatch):
     from api.services.ingestion import catalog
     from api.services.dashboardService import DashboardService
     from utils import projectStorage
@@ -161,21 +159,32 @@ def test_dashboard_rerun_reports_version_used_and_preserves_saved_widget_on_fail
     monkeypatch.setattr(projectStorage, "readBytes", lambda projectId, objectName: objectName.encode())
     widget = {"id": "orders", "chartType": "card", "data": 1, "generatedCode": f"print({TABLE!r})"}
 
-    def compute(code, projectId):
+    def compute(code, projectId, filters=None):
         obj = projectStorage.readTableBytes(projectId, TABLE).decode()
-        return json.dumps({"data": 2 if f"{'1' * 32}.snapshot" in obj else 3})
+        return json.dumps({"chartType": "card", "data": 2 if f"{'1' * 32}.snapshot" in obj else 3})
 
-    executor = SimpleNamespace(run=compute)
+    manager = SimpleNamespace(run=compute)
     reference = catalog.currentTableVersions(PROJECT)
     current[:] = [versionRow(V2, 3)]
-    first = DashboardService._applyFilterToAWidget(widget, [], executor, PROJECT, reference)
+    first, produced = DashboardService._rerunWidgetProduced(widget, None, PROJECT, (), manager, references=reference)
     assert first["data"] == 2
-    assert first["dataVersions"] == {TABLE: V1}
-    second = DashboardService._applyFilterToAWidget(first, [], executor, PROJECT, catalog.currentTableVersions(PROJECT))
+    assert first["dataVersions"] == produced["dataVersions"] == {TABLE: V1}
+    second, produced = DashboardService._rerunWidgetProduced(first, None, PROJECT, (), manager,
+                                                             references=catalog.currentTableVersions(PROJECT))
     assert second["data"] == 3
-    assert second["dataVersions"] == {TABLE: V2}
+    assert second["dataVersions"] == produced["dataVersions"] == {TABLE: V2}
 
-    with pytest.raises(ValueError, match="could not be refreshed"):
-        DashboardService._applyFilterToAWidget(second, [], SimpleNamespace(run=lambda *a, **kw: "failed"), PROJECT,
-                                               catalog.currentTableVersions(PROJECT))
-    assert second["data"] == 3
+    kept, produced = DashboardService._rerunWidgetProduced(second, None, PROJECT, (), SimpleNamespace(run=lambda *a, **kw: "failed"),
+                                                           references=catalog.currentTableVersions(PROJECT))
+    assert produced is None
+    assert kept["data"] == 3 and kept["dataVersions"] == {TABLE: V2}
+
+
+def test_saved_chart_rerun_table_list_includes_api_datasets(monkeypatch):
+    from api.services.ingestion import catalog
+    from api.services import dashboardService
+
+    monkeypatch.setenv("API_INGESTION_ENABLED", "1")
+    monkeypatch.setattr(catalog, "_readManagedRows", lambda projectId, tableName=None: [versionRow(V1, 2)])
+    monkeypatch.setattr(dashboardService, "readJson", lambda projectId, name: {"sales": {"isActive": True}})
+    assert dashboardService.DashboardService()._rerunTables(PROJECT) == ("sales", TABLE)

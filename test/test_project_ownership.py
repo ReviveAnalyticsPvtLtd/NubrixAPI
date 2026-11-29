@@ -131,8 +131,7 @@ def test_denial_does_not_reveal_that_the_project_exists(projects):
         commons.requireProjectOwner("no-such-project", OTHER)
     # A different status or message would confirm which project IDs are real.
     assert owned.value.status_code == missing.value.status_code
-    assert (owned.value.detail | {"backendLogMessage": ""}) == (missing.value.detail | {"backendLogMessage": ""})
-    assert OWNER.userId not in owned.value.detail["backendLogMessage"]
+    assert owned.value.detail == missing.value.detail
 
 
 def test_project_without_an_owner_is_denied(projects):
@@ -163,7 +162,7 @@ def test_every_project_route_checks_ownership_before_doing_anything(endpoint):
 
 def test_route_inventory_covers_the_known_project_routes():
     # A broken inventory would let the check above pass by finding nothing.
-    assert len(projectRoutes()) == 51
+    assert len(projectRoutes()) == 54
 
 
 @pytest.mark.parametrize("user,status,called", [(OWNER, 200, True), (OTHER, 404, False)])

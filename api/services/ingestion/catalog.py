@@ -131,13 +131,13 @@ def managedTableEntries(projectId: str) -> dict:
 
 
 def readProjectCatalog(projectId: str, *, readLegacy=None) -> dict:
-    from utils.projectStorage import StorageReadError, readJson
+    from utils.projectStorage import StorageObjectNotFound, readJson
 
     managed = managedTableEntries(projectId)
     try:
         legacy = (readLegacy or readJson)(projectId, "metadata.json")
-    except StorageReadError as error:
-        if not managed or getattr(error, "statusCode", None) != 404:
+    except StorageObjectNotFound:
+        if not managed:
             raise
         legacy = {}
     return {**legacy, **managed}

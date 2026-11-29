@@ -17,7 +17,7 @@ from api.services.credits.creditTrackingCallback import CreditTrackingCallback
 from utils.llmOutputParser import parseModelJsonOutput
 from api.commons import updateProjectModifiedAt
 from utils.exceptionHandler import CustomException
-from utils.storageListing import listProjectFiles
+from utils.storageListing import listProjectFiles, removeProjectFiles
 from api.services.authenticationService import DEFAULT_PROFILE_IMAGE
 from api.services.subscriptions.subscriptionFieldUtils import (
     CANONICAL_SUBSCRIPTION_SELECT,
@@ -31,7 +31,7 @@ from api.services.subscriptions.paymentValidationService import (
     normalizeChurnedSubscription,
 )
 from concurrent.futures import ProcessPoolExecutor
-from utils.projectStorage import readJson, readTableBytes
+from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from api.services.ingestion.catalog import (
     catalogEnabled, editManagedMetadata, isManagedAlias, managedTableEntries,
     readProjectCatalog, toggleManagedActive,
@@ -39,6 +39,7 @@ from api.services.ingestion.catalog import (
 from utils.sandboxSlots import isBusy
 from utils.storedTables import storedTableInfo, tableReadException
 from utils.logger import logger
+from api.services.importJobs import importJobs
 from urllib.request import urlopen
 from api.commons import client
 from api.models import (
@@ -463,7 +464,7 @@ class ManagementService:
             dataframeName (str): The dataframe/table name.
 
         Returns:
-            tuple: (attribute info string, deterministic [num_rows, num_cols] shape).
+            tuple: (attribute info string, deterministic [num_rows, num_cols] shape, the real first row or {}).
 
         Raises:
             SandboxBusyError: When the table's reader could not get a run slot; that is a retry, not a failed read.
@@ -481,12 +482,12 @@ class ManagementService:
                 attributeInfo += 'SAMPLE ROW: (no rows)\n'
             else:
                 attributeInfo += 'SAMPLE ROW:\n' + info["sample"] + '\n'
-            return attributeInfo, [int(num_rows), int(num_cols)]
+            return attributeInfo, [int(num_rows), int(num_cols)], info.get("sampleValues") or {}
         except Exception as e:
             if isBusy(e):
                 raise
             logger.error(f"Failed to generate attribute info for {dataframeName} under project {projectId}: {e}")
-            return f"DATAFRAME NAME: {dataframeName}\n(Metadata read failed)\n", None
+            return f"DATAFRAME NAME: {dataframeName}\n(Metadata read failed)\n", None, {}
 
     def _parseModelJsonOutput(self, rawOutput: object, stage: str) -> dict:
         """Delegate to shared parser in utils.llmOutputParser."""
@@ -497,9 +498,8 @@ class ManagementService:
         """Return only table entries where isActive is not False.
         Tables missing the isActive key are treated as active (backward compat).
         """
-        if not isinstance(metadata, dict):
-            return {}
-        return {k: v for k, v in metadata.items() if not k.startswith("_") and v.get("isActive", True) is not False}
+        from utils.modelMetadata import activeTables
+        return activeTables(metadata)
 
     def validateTableNameAvailable(self, projectId: str, tableName: str) -> None:
         """Check that a table name does not already exist in metadata.json (active or inactive).
@@ -555,9 +555,10 @@ class ManagementService:
                 dataFiles = [x.get("name") for x in listProjectFiles(self.client, projectId) if x.get("name").endswith(".parquet")]
             results = ""
             tableShapes: dict = {}
+            tableSamples: dict = {}
             for fileName in dataFiles:
                 dataframeName = fileName.replace(".parquet", "")
-                info, shape = self._attributeInfoFunc(projectId = projectId, dataframeName = dataframeName)
+                info, shape, tableSamples[dataframeName] = self._attributeInfoFunc(projectId = projectId, dataframeName = dataframeName)
                 results += info
                 if shape is not None:
                     tableShapes[dataframeName] = shape
@@ -586,6 +587,8 @@ class ManagementService:
                 # missing from the emitted entry.
                 if tableName in tableShapes:
                     metadata[tableName]["shape"] = tableShapes[tableName]
+                # Never the model's copy of the sample row: prompts and the currency check take it as fact.
+                metadata[tableName]["sample_row"] = tableSamples.get(tableName, {})
             return metadata
         except Exception as e:
             exception = tableReadException(e) or CustomException(e)
@@ -779,6 +782,9 @@ class ManagementService:
         try:
             jsonData = readJson(projectId, "insights.json")
             return jsonData
+        except StorageObjectNotFound:
+            # insights.json is written only by generateKpis, so its absence means no KPIs yet.
+            return {"insights": []}
         except Exception as e:
             logger.error(CustomException(e))
             raise CustomException(e)
@@ -984,15 +990,17 @@ class ManagementService:
             CustomException: For any errors during deletion.
         """
         try:
+            # first, so a running import stops at its next write instead of writing into a deleted project
+            importJobs.forget(projectId)
+        except Exception as e:
+            logger.error(f"Import keys of project {projectId} could not be removed ({type(e).__name__}).")
+        try:
             from api.services.ingestion.repository import projectStorageLock
 
+            # Serialize with a running API snapshot write, so no snapshot lands after the folder is emptied.
             with projectStorageLock(projectId):
                 _ = self.client.table("Projects").delete().eq("projectId", projectId).execute()
-                allFiles = listProjectFiles(self.client, projectId)
-                fileNames = [os.path.join(projectId, x.get("name")) for x in allFiles]
-                # Storage refuses more than 1000 paths in one remove.
-                for start in range(0, len(fileNames), 1000):
-                    _ = self.client.storage.from_("AnalyticsHub").remove(fileNames[start : start + 1000])
+                removeProjectFiles(self.client, projectId)
             return
         except Exception as e:
             exception = CustomException(e)
