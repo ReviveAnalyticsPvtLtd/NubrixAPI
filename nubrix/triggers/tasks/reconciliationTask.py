@@ -233,20 +233,22 @@ class ReconciliationTask:
             service = ReconciliationService()
             report = service.generateReport()
             summary = report.get("summary", {})
+        except Exception as e:
+            logger.error(f"Anomaly report generation failed: {e}")
+            return {"totalAnomalies": 0, "error": str(e)}
 
-            if summary.get("totalAnomalies", 0) > 0:
+        if summary.get("totalAnomalies", 0) > 0:
+            logger.warning(f"Reconciliation anomalies detected: {summary}")
+            try:
+                # No user: billing_events.user_id references Users, and this row belongs to no one.
                 self.client.table("billing_events").insert({
-                    "user_id": "system",
+                    "user_id": None,
                     "event_category": "reconciliation",
                     "event_type": "reconciliation.anomaly_report",
                     "event_status": "ANOMALIES_DETECTED",
                     "metadata_json": summary,
                 }).execute()
-                logger.warning(
-                    f"Reconciliation anomalies detected: {summary}"
-                )
+            except Exception as e:
+                logger.error(f"Saving the reconciliation anomaly report failed: {e}")
 
-            return summary
-        except Exception as e:
-            logger.error(f"Anomaly report generation failed: {e}")
-            return {"totalAnomalies": 0, "error": str(e)}
+        return summary
