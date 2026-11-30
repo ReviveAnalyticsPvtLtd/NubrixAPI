@@ -36,8 +36,7 @@ from nubrix.triggers.tasks.databaseImportTask import (
 from celery.schedules import crontab
 from celery.signals import setup_logging
 from celery import Celery
-from logging.config import dictConfig
-from utils.logStreams import logConfig
+from utils.logStreams import routeRootLogger
 import os
 
 APP_NAME = "NubrixAI"
@@ -49,7 +48,7 @@ celeryApp = Celery(APP_NAME, broker=_redisUrl, backend=_redisUrl)
 @setup_logging.connect
 def _logBelowErrorToStdout(loglevel, format, **_):
     """Celery logs to stderr by default, which Railway tags as an error even for INFO."""
-    dictConfig(logConfig(loglevel, format))
+    routeRootLogger(loglevel, format)
 
 
 @celeryApp.task(name=f"{APP_NAME}.generateForecasts")
