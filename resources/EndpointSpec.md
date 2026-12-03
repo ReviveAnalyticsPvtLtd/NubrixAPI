@@ -1314,6 +1314,32 @@ Refresh all widget data in parallel.
 
 ---
 
+### 8.9 `POST /api/latest/dashboard/copyWidget`
+
+Copy a saved widget onto another dashboard page of the same project. The copy is the stored widget exactly (chart, data, generated code) with a new id, placed at `x: 0` below the target page's lowest widget, keeping its width and height.
+
+**Request Body:**
+```json
+{
+  "projectId": "effeaef7-...",
+  "sourcePage": "page-uuid",
+  "widgetId": "widget-uuid",
+  "targetPage": "other-page-uuid"
+}
+```
+
+**Response (200):**
+```json
+{
+  "status": "SUCCESS",
+  "widgetId": "new-widget-uuid"
+}
+```
+
+**Errors:** `400` when `targetPage` is the widget's own page; `404` when either page or the widget does not exist.
+
+---
+
 ## 9. Transformations
 
 All routes under `/api/latest/transformations/`.

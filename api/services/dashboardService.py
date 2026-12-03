@@ -30,6 +30,7 @@ from nubrix.components.chartRequest import decodeGeneratedCode
 from nubrix.components.sqlCheck import _foldName
 from api.models import (
     DeleteDashboardElement,
+    CopyWidget,
     ExportToDashboard,
     EditWidgetPosition,
     CreatePage,
@@ -512,6 +513,55 @@ class DashboardService:
             logger.error(exception)
             raise exception  
         
+    def copyWidget(self, details: CopyWidget) -> str:
+        """
+        Copy a saved widget onto another dashboard page of the same project.
+
+        The copy is the stored widget exactly (chart, data, code, `query`) with a new id, placed at the left edge
+        below the target page's lowest widget at its original width and height. Copying within one page is refused.
+
+        Args:
+            details (CopyWidget): The project, the widget's page and id, and the page to copy it to.
+
+        Returns:
+            str: The copy's widget id.
+
+        Raises:
+            CustomException: 400 when the target is the widget's own page, 404 when a page or the widget is missing,
+                500 for any other failure.
+        """
+        try:
+            if details.sourcePage == details.targetPage:
+                raise CustomException(ValueError("Copy target is the source page"), statusCode=400,
+                    uiMessage="Choose a different dashboard to copy this chart to.")
+            dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+            sourcePage = dashboardConfig.get(details.sourcePage)
+            targetPage = dashboardConfig.get(details.targetPage)
+            widget = next((w for w in (sourcePage or {}).get("widgets", []) if isinstance(w, dict) and w.get("id") == details.widgetId), None)
+            if widget is None or not isinstance(targetPage, dict):
+                raise CustomException(KeyError("Copy source widget or target page not found"), statusCode=404,
+                    uiMessage="Widget or dashboard not found.")
+            targetWidgets = targetPage.setdefault("widgets", [])
+            bottom = max((w["layout"].get("y", 0) + w["layout"].get("h", 0) for w in targetWidgets
+                          if isinstance(w, dict) and isinstance(w.get("layout"), dict)), default=0)
+            widgetId = str(uuid.uuid4())
+            copy = json.loads(json.dumps(widget))
+            copy["id"] = widgetId
+            copy["layout"] = {**(copy.get("layout") or {}), "x": 0, "y": bottom}
+            targetWidgets.append(copy)
+            with io.BytesIO() as buffer:
+                buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                buffer.seek(0)
+                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+            updateProjectModifiedAt(details.projectId)
+            return widgetId
+        except CustomException:
+            raise
+        except Exception as e:
+            exception = CustomException(e)
+            logger.error(exception)
+            raise exception
+
     def _saveRefreshed(self, details: GetData, produced: dict) -> dict | None:
         """
         Save refreshed widget data into the latest dashboard, not the copy read before the re-runs.
