@@ -1336,7 +1336,7 @@ Copy a saved widget onto another dashboard page of the same project. The copy is
 }
 ```
 
-**Errors:** `400` when `targetPage` is the widget's own page; `404` when either page or the widget does not exist.
+**Errors:** `400` when `targetPage` is the widget's own page; `404` when either page or the widget does not exist, including a project with no dashboard yet.
 
 ---
 

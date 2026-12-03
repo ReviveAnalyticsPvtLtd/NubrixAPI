@@ -271,6 +271,25 @@ def test_copyWidgetRefusesAndSavesNothing(storage, client, details, status):
     assert "dashboardConfig.json" not in client.uploads
 
 
+def test_copyWidgetAnswers404WhenTheProjectHasNoDashboard(storage, client):
+    with pytest.raises(CustomException) as refused:
+        dashboardModule.dashboardService.copyWidget(_copy())
+
+    assert refused.value.statusCode == 404
+    assert client.uploads == {}
+
+
+def test_copyWidgetDropsTheOriginalsGridKey(storage, client):
+    # The client builds grid items as {i: widget.id, ...layout}, so a stored "i" would give the copy the original's key.
+    pages = _twoPages()
+    pages["page1"]["widgets"][0]["layout"]["i"] = "w1"
+    storage.putJson(PROJECT, "dashboardConfig.json", pages)
+
+    dashboardModule.dashboardService.copyWidget(_copy())
+
+    assert client.uploads["dashboardConfig.json"]["page2"]["widgets"][-1]["layout"] == {"x": 0, "y": 9, "w": 6, "h": 5}
+
+
 def test_getDataReturnsTheStoredPage(storage, client):
     storage.putJson(PROJECT, "dashboardConfig.json", _dashboard())
     details = types.SimpleNamespace(projectId=PROJECT, page="page1", filters=None, refresh=False)

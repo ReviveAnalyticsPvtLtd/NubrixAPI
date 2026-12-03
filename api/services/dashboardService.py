@@ -18,7 +18,7 @@ from utils.storageListing import listProjectFiles
 from utils.codeExecutor import REPLManager, replManager, _remove_code_fences
 from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
 from sqlalchemy import URL, create_engine
-from utils.projectStorage import readJson, readTableBytes
+from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from utils.storedTables import decodeStoredTable, tableReadException, tableWriteException, writeStoredTableToPath
 from utils.logger import logger
 from utils.mapPointLabels import ensureScatterMapPointLabels
@@ -534,7 +534,10 @@ class DashboardService:
             if details.sourcePage == details.targetPage:
                 raise CustomException(ValueError("Copy target is the source page"), statusCode=400,
                     uiMessage="Choose a different dashboard to copy this chart to.")
-            dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+            try:
+                dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+            except StorageObjectNotFound:
+                dashboardConfig = {}
             sourcePage = dashboardConfig.get(details.sourcePage)
             targetPage = dashboardConfig.get(details.targetPage)
             widget = next((w for w in (sourcePage or {}).get("widgets", []) if isinstance(w, dict) and w.get("id") == details.widgetId), None)
@@ -547,7 +550,8 @@ class DashboardService:
             widgetId = str(uuid.uuid4())
             copy = json.loads(json.dumps(widget))
             copy["id"] = widgetId
-            copy["layout"] = {**(copy.get("layout") or {}), "x": 0, "y": bottom}
+            # A stored grid key "i" names the original; the client keys grid items by it, so the copy drops it.
+            copy["layout"] = {**{k: v for k, v in (copy.get("layout") or {}).items() if k != "i"}, "x": 0, "y": bottom}
             targetWidgets.append(copy)
             with io.BytesIO() as buffer:
                 buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
