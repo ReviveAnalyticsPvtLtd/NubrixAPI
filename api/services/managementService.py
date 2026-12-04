@@ -31,12 +31,11 @@ from api.services.subscriptions.paymentValidationService import (
     normalizeChurnedSubscription,
 )
 from concurrent.futures import ProcessPoolExecutor
-from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
+from utils.projectStorage import StorageObjectNotFound, readDomainProfile, readJson, readTableBytes
 from utils.sandboxSlots import isBusy
 from utils.storedTables import storedTableInfo, tableReadException
 from utils.logger import logger
 from api.services.importJobs import importJobs
-from urllib.request import urlopen
 from api.commons import client
 from api.models import (
     UpdateProjectState,
@@ -50,7 +49,6 @@ import datetime
 import orjson
 import json
 import uuid
-import time
 import os
 import io
 
@@ -650,13 +648,12 @@ class ManagementService:
         Run the LLM insight generation pipeline (domain KPI mapping + general insights)
         and return a flat list of {"query": str} dicts without id or isCharted fields.
         """
-        domainFile = self.client.table("Projects").select("domainExpert").eq("projectId", projectId).execute().data[0].get("domainExpert") + ".json"
+        domainExpert = self.client.table("Projects").select("domainExpert").eq("projectId", projectId).execute().data[0].get("domainExpert")
         metadata = readJson(projectId, "metadata.json")
         metadata = self.filterActiveTables(metadata)
 
-        if domainFile in [x.get("name") for x in self.client.storage.from_("DomainSpecificKpis").list()]:
-            domainFileUrl = os.environ["DOMAIN_FILE_URL"].format(fileName = domainFile) + f"?cb={int(time.time())}"
-            domainData = json.loads(urlopen(domainFileUrl).read())
+        domainData = readDomainProfile(domainExpert)
+        if domainData is not None:
             from utils.llm import getLangfuseConfig
             domainKpiMapperChain = buildLlmChain("DOMAINKPIMAPPER", "domainAwareKpiMappingAgentPrompt")
             kpiConfig = getLangfuseConfig(
@@ -677,6 +674,7 @@ class ManagementService:
             )
             overlapKpis = [str(value) for value in domainKpiInsights.values() if value is not None]
         else:
+            logger.warning(f"No KPI profile for domain '{domainExpert}': insights for project {projectId} have no domain KPIs.")
             overlapKpis = list()
 
         from utils.llm import getLangfuseConfig
