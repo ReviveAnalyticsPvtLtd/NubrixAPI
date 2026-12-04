@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends
 from api.commons import requireProductAccess, requireProjectOwner, requireTrialOrAbove, UserContext
 from api.models import (
     DeleteDashboardElement,
+    CopyWidget,
     ExportToDashboard,
     EditWidgetPosition,
     CreatePage,
@@ -85,7 +86,26 @@ async def exportToDashboard(details: ExportToDashboard, user: UserContext = Depe
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "widgetId": widgetId})
     except CustomException as e:
         raiseHttpException(e)
-    
+
+@router.post("/copyWidget")
+async def copyWidget(details: CopyWidget, user: UserContext = Depends(requireProductAccess)):
+    """
+    Copy a widget onto another dashboard page of the same project.
+
+    Args:
+        details (CopyWidget): The project, the widget's page and id, and the page to copy it to.
+        user: UserContext injected after session verification.
+
+    Returns:
+        ORJSONResponse: Success message with the copy's widget ID or error message.
+    """
+    await asyncio.to_thread(requireProjectOwner, details.projectId, user)
+    try:
+        widgetId = await asyncio.to_thread(dashboardService.copyWidget, details = details)
+        return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "widgetId": widgetId})
+    except CustomException as e:
+        raiseHttpException(e)
+
 @router.post("/getData")
 async def getData(details: GetData, user: UserContext = Depends(requireProductAccess)):
     """

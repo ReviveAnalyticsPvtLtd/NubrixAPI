@@ -179,6 +179,12 @@ class ExportToDashboard(BaseModel):
     layout: dict[str, int]
     generatedCode: str
 
+class CopyWidget(BaseModel):
+    projectId: str
+    sourcePage: str
+    widgetId: str
+    targetPage: str
+
 class EditWidgetPosition(BaseModel):
     projectId: str
     pageId: str

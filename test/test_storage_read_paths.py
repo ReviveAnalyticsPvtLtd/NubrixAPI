@@ -213,6 +213,83 @@ def test_exportToDashboardAppendsToTheStoredPage(storage, client):
     _assertAuthenticated(storage, "dashboardConfig.json")
 
 
+def _twoPages():
+    return {
+        "page1": {"name": "Main", "widgets": [
+            {"id": "w1", "chartType": "bar", "title": "Revenue", "data": {"a": [1]}, "query": "q1",
+             "layout": {"x": 6, "y": 4, "w": 6, "h": 5}, "generatedCode": "code"},
+        ]},
+        "page2": {"name": "Other", "widgets": [
+            {"id": "w2", "layout": {"x": 0, "y": 0, "w": 12, "h": 3}},
+            {"id": "w3", "layout": {"x": 0, "y": 3, "w": 4, "h": 6}},
+        ]},
+    }
+
+
+def _copy(widgetId="w1", sourcePage="page1", targetPage="page2"):
+    return types.SimpleNamespace(projectId=PROJECT, sourcePage=sourcePage, widgetId=widgetId, targetPage=targetPage)
+
+
+def test_copyWidgetCopiesItBelowTheOtherPagesLastWidget(storage, client):
+    storage.putJson(PROJECT, "dashboardConfig.json", _twoPages())
+
+    newId = dashboardModule.dashboardService.copyWidget(_copy())
+
+    saved = client.uploads["dashboardConfig.json"]
+    copy = saved["page2"]["widgets"][-1]
+    original = _twoPages()["page1"]["widgets"][0]
+    assert newId == copy["id"] and newId != "w1"
+    assert {k: v for k, v in copy.items() if k not in ("id", "layout")} == {k: v for k, v in original.items() if k not in ("id", "layout")}
+    assert copy["layout"] == {"x": 0, "y": 9, "w": 6, "h": 5}
+    assert saved["page1"] == _twoPages()["page1"]
+    _assertAuthenticated(storage, "dashboardConfig.json")
+
+
+def test_copyWidgetToAnEmptyPageStartsAtTheTop(storage, client):
+    pages = _twoPages()
+    pages["page2"]["widgets"] = []
+    storage.putJson(PROJECT, "dashboardConfig.json", pages)
+
+    dashboardModule.dashboardService.copyWidget(_copy())
+
+    assert client.uploads["dashboardConfig.json"]["page2"]["widgets"][0]["layout"] == {"x": 0, "y": 0, "w": 6, "h": 5}
+
+
+@pytest.mark.parametrize("details,status", [
+    (_copy(targetPage="page1"), 400),
+    (_copy(widgetId="missing"), 404),
+    (_copy(sourcePage="missing"), 404),
+    (_copy(targetPage="missing"), 404),
+])
+def test_copyWidgetRefusesAndSavesNothing(storage, client, details, status):
+    storage.putJson(PROJECT, "dashboardConfig.json", _twoPages())
+
+    with pytest.raises(CustomException) as refused:
+        dashboardModule.dashboardService.copyWidget(details)
+
+    assert refused.value.statusCode == status
+    assert "dashboardConfig.json" not in client.uploads
+
+
+def test_copyWidgetAnswers404WhenTheProjectHasNoDashboard(storage, client):
+    with pytest.raises(CustomException) as refused:
+        dashboardModule.dashboardService.copyWidget(_copy())
+
+    assert refused.value.statusCode == 404
+    assert client.uploads == {}
+
+
+def test_copyWidgetDropsTheOriginalsGridKey(storage, client):
+    # The client builds grid items as {i: widget.id, ...layout}, so a stored "i" would give the copy the original's key.
+    pages = _twoPages()
+    pages["page1"]["widgets"][0]["layout"]["i"] = "w1"
+    storage.putJson(PROJECT, "dashboardConfig.json", pages)
+
+    dashboardModule.dashboardService.copyWidget(_copy())
+
+    assert client.uploads["dashboardConfig.json"]["page2"]["widgets"][-1]["layout"] == {"x": 0, "y": 9, "w": 6, "h": 5}
+
+
 def test_getDataReturnsTheStoredPage(storage, client):
     storage.putJson(PROJECT, "dashboardConfig.json", _dashboard())
     details = types.SimpleNamespace(projectId=PROJECT, page="page1", filters=None, refresh=False)
