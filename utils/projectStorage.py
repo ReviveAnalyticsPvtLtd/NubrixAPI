@@ -1,14 +1,15 @@
 """
 projectStorage.py
 
-Authenticated reads of project files in the private AnalyticsHub bucket.
+Authenticated reads of project files in the private AnalyticsHub bucket, and of
+domain KPI profiles in DomainSpecificKpis.
 
 Runs in the API and the Celery worker. Sandbox subprocesses import it too but
 hold no credentials, so it reads SUPABASE_URL and SUPABASE_KEY at call time and
 must not import api.commons.
 """
 
-__all__ = ["StorageReadError", "StorageObjectNotFound", "objectUrl", "authHeaders", "readBytes", "readJson", "readTableBytes", "downloadTable", "openTableFile", "readTablePage"]
+__all__ = ["StorageReadError", "StorageObjectNotFound", "objectUrl", "authHeaders", "readBytes", "readJson", "readTableBytes", "downloadTable", "openTableFile", "readTablePage", "readDomainProfile"]
 
 
 import httpx
@@ -22,6 +23,7 @@ from contextlib import contextmanager
 from urllib.parse import quote
 
 _BUCKET = "AnalyticsHub"
+_DOMAIN_BUCKET = "DomainSpecificKpis"
 _READ_TIMEOUT_SECONDS = 60
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 _UNSAFE_PATH_SEGMENT = re.compile(r"[/\\%\x00-\x1f]")
@@ -94,6 +96,21 @@ def readBytes(projectId: str, fileName: str) -> bytes:
 def readJson(projectId: str, fileName: str) -> dict | list:
     """Read and parse a project JSON file."""
     return json.loads(readBytes(projectId, fileName))
+
+
+def readDomainProfile(domain: str) -> dict | None:
+    """Read the KPI profile of a project's domain, or None when that domain has no file."""
+    baseUrl = os.environ["SUPABASE_URL"].rstrip("/")
+    response = httpx.get(
+        f"{baseUrl}/storage/v1/object/{_DOMAIN_BUCKET}/{_pathSegment(f'{domain}.json')}",
+        headers=authHeaders(),
+        timeout=_READ_TIMEOUT_SECONDS,
+        verify=_sslContext(),
+    )
+    if _isMissingObject(response):
+        return None
+    _requireSuccess(response)
+    return json.loads(response.content)
 
 
 def readTableBytes(projectId: str, tableName: str) -> bytes:

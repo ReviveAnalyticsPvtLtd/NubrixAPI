@@ -12,14 +12,11 @@ __all__ = ["InsightContextBuilder"]
 
 
 from utils.exceptionHandler import CustomException
-from utils.projectStorage import readJson
-from urllib.request import urlopen
+from utils.projectStorage import readDomainProfile, readJson
 from utils.logger import logger
 from api.commons import client
 from dataclasses import dataclass
 import json
-import time
-import os
 
 
 @dataclass
@@ -29,10 +26,8 @@ class InsightContextBuilderConfig:
 
     Attributes:
         storageBucket (str): Supabase storage bucket name for project artifacts.
-        domainBucket (str): Supabase storage bucket name for domain-specific KPI profiles.
     """
     storageBucket: str = "AnalyticsHub"
-    domainBucket: str = "DomainSpecificKpis"
 
 
 class InsightContextBuilder:
@@ -73,19 +68,19 @@ class InsightContextBuilder:
             row = self.client.table("Projects").select("domainExpert").eq("projectId", projectId).execute().data
             if not row:
                 return {}
-            domainFile = row[0].get("domainExpert", "") + ".json"
-            available = [x.get("name") for x in self.client.storage.from_(self.config.domainBucket).list()]
-            if domainFile not in available:
+            domain = row[0].get("domainExpert", "")
+            domainData = readDomainProfile(domain)
+            if domainData is None:
+                logger.warning(f"No KPI profile for domain '{domain}': dashboard insights for project {projectId} have no domain context.")
                 return {}
-            domainFileUrl = os.environ["DOMAIN_FILE_URL"].format(fileName=domainFile) + f"?cb={int(time.time())}"
-            domainData = json.loads(urlopen(domainFileUrl).read())
             playbookKeys = ["northStar", "driverTree", "decisionLevers", "alertThresholds", "recommendedActions"]
             playbook = {k: domainData[k] for k in playbookKeys if k in domainData}
             return {
                 "profile": domainData,
                 "playbook": playbook
             }
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Domain context for project {projectId} not loaded: {e}")
             return {}
 
     def _extractChartData(self, dashboardConfig: dict, pageId: str) -> list[dict]:

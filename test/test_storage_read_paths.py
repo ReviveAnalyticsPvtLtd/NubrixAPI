@@ -412,23 +412,62 @@ def test_generateMetadataForTablesPreservesTheStoredActiveFlag(storage, client, 
     _assertAuthenticated(storage, "metadata.json")
 
 
-def test_generateRawInsightsReadsStoredMetadata(storage, client, monkeypatch):
+SUPPLY_CHAIN = {"domain": "supplychain", "importantKpis": [{"name": "OTIF", "description": "On time in full."}], "northStar": "OTIF"}
+
+
+def _assertDomainRead(storage):
+    """The only domain-bucket read is the project's profile, through the authenticated route."""
+    reads = [r for r in storage.requests if "DomainSpecificKpis" in r["path"]]
+    assert [r["path"] for r in reads] == ["/storage/v1/object/DomainSpecificKpis/supplychain.json"]
+    assert reads[0]["authorization"] == f"Bearer {SERVICE_KEY}"
+
+
+def _supplyChainProject(storage, client, monkeypatch, profile=None):
     storage.putJson(PROJECT, "metadata.json", {"sales": {"isActive": True}})
-    monkeypatch.setattr(client, "table", lambda _name: _EmptyQuery([{"domainExpert": "Retail"}]))
-    seen = {}
+    if profile is not None:
+        storage.objects["DomainSpecificKpis/supplychain.json"] = json.dumps(profile).encode("utf-8")
+    monkeypatch.setattr(client, "table", lambda _name: _EmptyQuery([{"domainExpert": "supplychain"}]))
+
+
+def _chains(monkeypatch):
+    payloads = {}
 
     class Chain:
-        def invoke(self, payload, config=None):
-            seen.update(payload)
-            return '{"a": "How are sales?"}'
+        def __init__(self, name):
+            self.name = name
 
-    monkeypatch.setattr(managementModule, "buildLlmChain", lambda *_args: Chain())
+        def invoke(self, payload, config=None):
+            payloads[self.name] = payload
+            return '{"k": "What is OTIF by week?"}' if self.name == "DOMAINKPIMAPPER" else '{"a": "How are sales?"}'
+
+    monkeypatch.setattr(managementModule, "buildLlmChain", lambda name, _prompt: Chain(name))
+    return payloads
+
+
+def test_generateRawInsightsMapsTheDomainProfileReadWithTheKey(storage, client, monkeypatch):
+    _supplyChainProject(storage, client, monkeypatch, SUPPLY_CHAIN)
+    payloads = _chains(monkeypatch)
+
+    raw = managementModule.managementService._generateRawInsights(PROJECT)
+
+    assert raw == [{"query": "What is OTIF by week?"}, {"query": "How are sales?"}]
+    assert payloads["DOMAINKPIMAPPER"]["domainProfile"] == SUPPLY_CHAIN
+    assert payloads["INSIGHTGENERATOR"]["metadata"] == {"sales": {"isActive": True}}
+    _assertDomainRead(storage)
+
+
+def test_generateRawInsightsWithoutADomainProfileLogsAndKeepsTheGenericInsights(storage, client, monkeypatch):
+    _supplyChainProject(storage, client, monkeypatch)
+    payloads = _chains(monkeypatch)
+    logger = MagicMock()
+    monkeypatch.setattr(managementModule, "logger", logger)
 
     raw = managementModule.managementService._generateRawInsights(PROJECT)
 
     assert raw == [{"query": "How are sales?"}]
-    assert seen["metadata"] == {"sales": {"isActive": True}}
-    _assertAuthenticated(storage, "metadata.json")
+    assert "DOMAINKPIMAPPER" not in payloads
+    assert "supplychain" in str(logger.warning.call_args)
+    _assertDomainRead(storage)
 
 
 def test_getInsights(storage, client):
@@ -601,6 +640,30 @@ def test_insightContextBuilderLoadsAProjectFile(storage):
     _assertAuthenticated(storage, "metadata.json")
 
 
+def _domainContextBuilder(storage):
+    builder = InsightContextBuilder.__new__(InsightContextBuilder)
+    builder.client = _FakeClient(storage, rows=[{"domainExpert": "supplychain"}])
+    return builder
+
+
+def test_insightContextBuilderReadsTheDomainProfileWithTheKey(storage):
+    storage.objects["DomainSpecificKpis/supplychain.json"] = json.dumps(SUPPLY_CHAIN).encode("utf-8")
+
+    context = _domainContextBuilder(storage)._loadDomainContext(PROJECT)
+
+    assert context == {"profile": SUPPLY_CHAIN, "playbook": {"northStar": "OTIF"}}
+    _assertDomainRead(storage)
+
+
+def test_insightContextBuilderWithoutADomainProfileLogsAndHasNoDomainContext(storage, monkeypatch):
+    logger = MagicMock()
+    monkeypatch.setitem(InsightContextBuilder._loadDomainContext.__globals__, "logger", logger)
+
+    assert _domainContextBuilder(storage)._loadDomainContext(PROJECT) == {}
+    assert "supplychain" in str(logger.warning.call_args)
+    _assertDomainRead(storage)
+
+
 def test_reportGeneratorListsActiveTables(storage):
     storage.putJson(PROJECT, "metadata.json", {"on": {}, "off": {"isActive": False}})
     generator = reportGeneratorModule.ReportGenerator.__new__(reportGeneratorModule.ReportGenerator)
@@ -728,7 +791,7 @@ def test_noSourceFileStillReadsTheBucketWithoutCredentials():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             if re.search(r"(?<!DOMAIN_)FILE_URL|object/public/AnalyticsHub", line):
                 offenders.append(f"{path.name}:{number}")
-            elif "urlopen(" in line and "domainFileUrl" not in line.replace("DomainFileUrl", "domainFileUrl"):
+            elif "urlopen(" in line:
                 offenders.append(f"{path.name}:{number}")
 
     assert offenders == []
