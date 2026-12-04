@@ -1,4 +1,6 @@
+import json
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, call
 
 import psycopg2
@@ -69,3 +71,11 @@ def test_missing_database_configuration_is_unavailable(readiness, monkeypatch):
 
     assert client.get("/readyz").status_code == 503
     postgres.assert_not_called()
+
+
+def test_railway_deploy_healthcheck_uses_readiness():
+    config = json.loads((Path(__file__).parents[1] / "railway.json").read_text())
+
+    path = config["deploy"]["healthcheckPath"]
+
+    assert [route.endpoint for route in health.router.routes if route.path == path] == [health.readiness]
