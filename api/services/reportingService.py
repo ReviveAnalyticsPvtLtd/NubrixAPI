@@ -763,6 +763,35 @@ class ReportingService:
             logger.error(f"Failed to generate parallel chart for query '{query}': {e}")
             return _failureCard(query, str(e))
 
+    async def _readDashboardConfig(self, projectId: str) -> dict:
+        """The project's dashboard config, or an empty one when it has none yet."""
+        if "dashboardConfig.json" not in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = projectId, options = {"search": "dashboardConfig.json"})]:
+            return {}
+        return await self._fetchJson(self._projectMetadataUrl(projectId, "dashboardConfig.json"))
+
+    async def _nameDashboard(self, projectId: str, userId: str | None, queries: list[str], metadata: dict) -> str:
+        """A name for a new automatic dashboard page, from the model."""
+        from utils.llm import getLangfuseConfig
+        dashboardNameChain = buildLlmChain("DASHBOARDNAMEGENERATOR", "dashboardNameGeneratorPrompt", fallbackTokens=64)
+        nameConfig = getLangfuseConfig(
+            trace_name="DashboardNameGenerator", projectId=projectId, userId=userId,
+            tags=["reporting", "dashboardNaming"],
+        )
+        if userId:
+            nameConfig.setdefault("callbacks", []).append(
+                CreditTrackingCallback(userId=userId, operationType="dashboard_naming")
+            )
+        return await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: dashboardNameChain.invoke(
+                {
+                    "queries": "\n".join(queries),
+                    "metadata": json.dumps(metadata)
+                },
+                config=nameConfig or None,
+            ).strip(),
+        )
+
     async def generateChartsInParallel(self, details: GenerateChartsInParallel, userId: str | None = None) -> dict:
         """
         Generates multiple charts in parallel and exports them to an automatic dashboard page.
@@ -788,7 +817,6 @@ class ReportingService:
             # Remove any potential duplicate queries while preserving order
             uniqueQueries = list(dict.fromkeys(details.inputQueries))
 
-            loop = asyncio.get_running_loop()
             # Scale workers with the box; cap to avoid LLM rate-limit thrash on huge batches.
             from utils.sizing import parallel_chart_workers
             max_workers = parallel_chart_workers()
@@ -799,13 +827,13 @@ class ReportingService:
                 ]
                 responses = [f.result() for f in futures]
 
-            # The chart runs above stay outside the lock; naming a new automatic page (one short LLM call) is inside it.
+            # A new automatic page is named (an LLM call with no timeout of its own) before the lock is taken; the
+            # chart runs above stay outside it too.
+            dashboardName = None
+            if not await self._readDashboardConfig(details.projectId):
+                dashboardName = await self._nameDashboard(details.projectId, userId, uniqueQueries, metadata)
             async with dashboardConfigLock(details.projectId):
-                # Check if there is already an existing dashboard configuration
-                file_exists = "dashboardConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = details.projectId, options = {"search": "dashboardConfig.json"})]
-                dashboardConfig = {}
-                if file_exists:
-                    dashboardConfig = await self._fetchJson(self._projectMetadataUrl(details.projectId, "dashboardConfig.json"))
+                dashboardConfig = await self._readDashboardConfig(details.projectId)
 
                 # Find the existing automatic page
                 pageId = None
@@ -819,27 +847,8 @@ class ReportingService:
                     pageId = list(dashboardConfig.keys())[0]
 
                 if not pageId:
-                    # Generate a dynamic dashboard name only if creating a new one
-                    from utils.llm import getLangfuseConfig
-                    dashboardNameChain = buildLlmChain("DASHBOARDNAMEGENERATOR", "dashboardNameGeneratorPrompt", fallbackTokens=64)
-                    nameConfig = getLangfuseConfig(
-                        trace_name="DashboardNameGenerator", projectId=details.projectId, userId=userId,
-                        tags=["reporting", "dashboardNaming"],
-                    )
-                    if userId:
-                        nameConfig.setdefault("callbacks", []).append(
-                            CreditTrackingCallback(userId=userId, operationType="dashboard_naming")
-                        )
-                    dashboardName = await loop.run_in_executor(
-                        None,
-                        lambda: dashboardNameChain.invoke(
-                            {
-                                "queries": "\n".join(uniqueQueries),
-                                "metadata": json.dumps(metadata)
-                            },
-                            config=nameConfig or None,
-                        ).strip(),
-                    )
+                    # Named under the lock only when every page was deleted since the read above.
+                    dashboardName = dashboardName or await self._nameDashboard(details.projectId, userId, uniqueQueries, metadata)
 
                     # Create a new dashboard page
                     pageId = str(uuid.uuid4())
