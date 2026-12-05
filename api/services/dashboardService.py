@@ -20,6 +20,7 @@ from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
 from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from utils.storedTables import decodeStoredTable, tableReadException
 from utils.logger import logger
+from utils.dashboardLock import DashboardBusyError, dashboardConfigLock
 from utils.mapPointLabels import ensureScatterMapPointLabels
 from api.commons import client
 from nubrix.components.cardText import formatCardValue, isCardText
@@ -376,17 +377,20 @@ class DashboardService:
         """
         try:
             pageId = str(uuid.uuid4())
-            if "dashboardConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = details.projectId, options = {"search": "dashboardConfig.json"})]:
-                dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
-                dashboardConfig[pageId] = {"name": details.pageName, "widgets": []}
-            else:
-                dashboardConfig = {pageId: {"name": details.pageName, "widgets": []}}
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})   
+            with dashboardConfigLock(details.projectId):
+                if "dashboardConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = details.projectId, options = {"search": "dashboardConfig.json"})]:
+                    dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+                    dashboardConfig[pageId] = {"name": details.pageName, "widgets": []}
+                else:
+                    dashboardConfig = {pageId: {"name": details.pageName, "widgets": []}}
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
             updateProjectModifiedAt(details.projectId)
             return pageId
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
@@ -483,8 +487,6 @@ class DashboardService:
         try:
             widgetId = str(uuid.uuid4())
             data = self._exportedCardData(details, widgetId)
-            dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
-            pageDict = dashboardConfig.get(details.page)
             newWidget = {
                 "id": widgetId,
                 "chartType": details.chartType,
@@ -497,14 +499,19 @@ class DashboardService:
                 "layout": details.layout,
                 "generatedCode": details.generatedCode
             }
-            pageDict["widgets"].append(newWidget)
-            dashboardConfig[details.page] = pageDict
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"}) 
+            with dashboardConfigLock(details.projectId):
+                dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+                pageDict = dashboardConfig.get(details.page)
+                pageDict["widgets"].append(newWidget)
+                dashboardConfig[details.page] = pageDict
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
             updateProjectModifiedAt(details.projectId)
-            return widgetId     
+            return widgetId
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
@@ -531,29 +538,30 @@ class DashboardService:
             if details.sourcePage == details.targetPage:
                 raise CustomException(ValueError("Copy target is the source page"), statusCode=400,
                     uiMessage="Choose a different dashboard to copy this chart to.")
-            try:
-                dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
-            except StorageObjectNotFound:
-                dashboardConfig = {}
-            sourcePage = dashboardConfig.get(details.sourcePage)
-            targetPage = dashboardConfig.get(details.targetPage)
-            widget = next((w for w in (sourcePage or {}).get("widgets", []) if isinstance(w, dict) and w.get("id") == details.widgetId), None)
-            if widget is None or not isinstance(targetPage, dict):
-                raise CustomException(KeyError("Copy source widget or target page not found"), statusCode=404,
-                    uiMessage="Widget or dashboard not found.")
-            targetWidgets = targetPage.setdefault("widgets", [])
-            bottom = max((w["layout"].get("y", 0) + w["layout"].get("h", 0) for w in targetWidgets
-                          if isinstance(w, dict) and isinstance(w.get("layout"), dict)), default=0)
-            widgetId = str(uuid.uuid4())
-            copy = json.loads(json.dumps(widget))
-            copy["id"] = widgetId
-            # A stored grid key "i" names the original; the client keys grid items by it, so the copy drops it.
-            copy["layout"] = {**{k: v for k, v in (copy.get("layout") or {}).items() if k != "i"}, "x": 0, "y": bottom}
-            targetWidgets.append(copy)
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+            with dashboardConfigLock(details.projectId):
+                try:
+                    dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+                except StorageObjectNotFound:
+                    dashboardConfig = {}
+                sourcePage = dashboardConfig.get(details.sourcePage)
+                targetPage = dashboardConfig.get(details.targetPage)
+                widget = next((w for w in (sourcePage or {}).get("widgets", []) if isinstance(w, dict) and w.get("id") == details.widgetId), None)
+                if widget is None or not isinstance(targetPage, dict):
+                    raise CustomException(KeyError("Copy source widget or target page not found"), statusCode=404,
+                        uiMessage="Widget or dashboard not found.")
+                targetWidgets = targetPage.setdefault("widgets", [])
+                bottom = max((w["layout"].get("y", 0) + w["layout"].get("h", 0) for w in targetWidgets
+                              if isinstance(w, dict) and isinstance(w.get("layout"), dict)), default=0)
+                widgetId = str(uuid.uuid4())
+                copy = json.loads(json.dumps(widget))
+                copy["id"] = widgetId
+                # A stored grid key "i" names the original; the client keys grid items by it, so the copy drops it.
+                copy["layout"] = {**{k: v for k, v in (copy.get("layout") or {}).items() if k != "i"}, "x": 0, "y": bottom}
+                targetWidgets.append(copy)
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
             updateProjectModifiedAt(details.projectId)
             return widgetId
         except CustomException:
@@ -576,21 +584,22 @@ class DashboardService:
             dict | None: The latest page (with its `id`), as saved, or as it already is when nothing was merged
                 (every refreshed widget was deleted meanwhile). None when the page is gone from the latest file.
         """
-        latest = readJson(details.projectId, "dashboardConfig.json")
-        latestPage = latest.get(details.page)
-        if not isinstance(latestPage, dict) or not isinstance(latestPage.get("widgets"), list):
-            return None
-        merged = 0
-        for widget in latestPage["widgets"]:
-            keys = produced.get(widget.get("id")) if isinstance(widget, dict) else None
-            if keys is not None:
-                widget.update(keys)
-                merged += 1
-        if merged:
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(latest, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+        with dashboardConfigLock(details.projectId):
+            latest = readJson(details.projectId, "dashboardConfig.json")
+            latestPage = latest.get(details.page)
+            if not isinstance(latestPage, dict) or not isinstance(latestPage.get("widgets"), list):
+                return None
+            merged = 0
+            for widget in latestPage["widgets"]:
+                keys = produced.get(widget.get("id")) if isinstance(widget, dict) else None
+                if keys is not None:
+                    widget.update(keys)
+                    merged += 1
+            if merged:
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(latest, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
         return {**latestPage, "id": details.page}
 
     def getData(self, details: GetData) -> dict:
@@ -631,6 +640,8 @@ class DashboardService:
                 for widget in widgets:
                     ensureScatterMapPointLabels(widget)
             return pageInfo
+        except DashboardBusyError:
+            raise
         except Exception as e:
             if isBusy(e):
                 # Nothing was saved: the widgets keep their last data, and the caller can retry.
@@ -654,25 +665,28 @@ class DashboardService:
             CustomException: For any errors during update.
         """
         try:
-            dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
-            pageInfo = dashboardConfig.get(details.pageId)
-            pageInfo["name"] = details.pageName
-            widgets = pageInfo.get("widgets")
-            if details.widgets:
-                for newWidget in details.widgets:
-                    newWidgetId = newWidget.get("id")
-                    for widget in widgets:
-                        widgetId = widget.get("id")
-                        if widgetId == newWidgetId:
-                            widget["layout"] = newWidget["layout"]
-                        else:
-                            continue
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(dashboardConfig, indent = 4).encode("utf-8"))
-                buffer.seek(0)
-                self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+            with dashboardConfigLock(details.projectId):
+                dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+                pageInfo = dashboardConfig.get(details.pageId)
+                pageInfo["name"] = details.pageName
+                widgets = pageInfo.get("widgets")
+                if details.widgets:
+                    for newWidget in details.widgets:
+                        newWidgetId = newWidget.get("id")
+                        for widget in widgets:
+                            widgetId = widget.get("id")
+                            if widgetId == newWidgetId:
+                                widget["layout"] = newWidget["layout"]
+                            else:
+                                continue
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(dashboardConfig, indent = 4).encode("utf-8"))
+                    buffer.seek(0)
+                    self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
             updateProjectModifiedAt(details.projectId)
             return pageInfo
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception  = CustomException(e)
             logger.error(exception)
@@ -747,28 +761,31 @@ class DashboardService:
             CustomException: For any errors during deletion.
         """
         try:
-            dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
-            if details.deletionObject == "page":
-                dashboardConfig.pop(details.id)
-            elif details.deletionObject == "widget":
-                for pageId in dashboardConfig.keys():
-                    page = dashboardConfig.get(pageId)
-                    pageWidgets = page.get("widgets")
-                    for widget in pageWidgets:
-                        if widget.get("id") == details.id:
-                            pageWidgets.remove(widget)
-                            break
-                        else: continue
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"}) 
-            
+            with dashboardConfigLock(details.projectId):
+                dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
+                if details.deletionObject == "page":
+                    dashboardConfig.pop(details.id)
+                elif details.deletionObject == "widget":
+                    for pageId in dashboardConfig.keys():
+                        page = dashboardConfig.get(pageId)
+                        pageWidgets = page.get("widgets")
+                        for widget in pageWidgets:
+                            if widget.get("id") == details.id:
+                                pageWidgets.remove(widget)
+                                break
+                            else: continue
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+
             # Reconcile insights.json — reset isCharted for removed KPIs
             self._reconcileInsightChartedStatus(details.projectId, dashboardConfig)
-            
+
             updateProjectModifiedAt(details.projectId)
-            return 
+            return
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
