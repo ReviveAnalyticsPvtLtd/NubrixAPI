@@ -320,32 +320,6 @@ def test_deleteDashboardElementReconcilesInsights(storage, client):
     _assertAuthenticated(storage, "dashboardConfig.json", "insights.json")
 
 
-def test_updateMetadataShapesRewritesTheStoredShape(storage, client):
-    storage.putJson(PROJECT, "metadata.json", {"sales": {"shape": [1, 1]}})
-
-    dashboardModule.dashboardService._updateMetadataShapes(PROJECT, {"sales": [9, 2]})
-
-    assert client.uploads["metadata.json"]["sales"]["shape"] == [9, 2]
-    _assertAuthenticated(storage, "metadata.json")
-
-
-def test_pullDataInParallelReadsStoredConnections(storage, client, monkeypatch):
-    storage.putJson(PROJECT, "connections.json", {"c1": {"table": "orders"}})
-    pulled = []
-
-    def pull(connection):
-        pulled.append(connection["table"])
-        raise RuntimeError("stop after the read")
-
-    monkeypatch.setattr(dashboardModule.dashboardService, "_pullData", pull)
-
-    with pytest.raises(CustomException):
-        dashboardModule.dashboardService.pullDataInParallel(PROJECT)
-
-    assert pulled == ["orders"]
-    _assertAuthenticated(storage, "connections.json")
-
-
 # --- dataLoadService ------------------------------------------------------
 
 

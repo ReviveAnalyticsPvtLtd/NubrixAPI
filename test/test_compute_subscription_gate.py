@@ -39,7 +39,7 @@ GATED_UP_FRONT = {
 COMPUTE_ROUTES = {
     "getData-filters": ("post", "/dashboard/getData", {"projectId": PROJECT, "page": "p", "filters": FILTERS}, "getData"),
     "getData-refresh": ("post", "/dashboard/getData", {"projectId": PROJECT, "page": "p", "refresh": True}, "getData"),
-    "dashboardRefresh": ("get", f"/dashboard/dashboardRefresh/{PROJECT}", None, "pullDataInParallel"),
+    "dashboardRefresh": ("get", f"/dashboard/dashboardRefresh/{PROJECT}", None, None),  # gated, runs nothing
     "generateReport": ("post", f"/projects/generateReport/{PROJECT}", None, "generateReport"),
     "generatePanelChart": ("post", "/reportingTool/generatePanelChart",
         {"projectId": PROJECT, "chartType": "bar", "dataSource": "t"}, "generatePanelChart"),
@@ -131,7 +131,6 @@ class Compute:
 
         task = type("Task", (), {"task_id": "task-1", "status": "PENDING"})()
         monkeypatch.setattr(dashboard.dashboardService, "getData", record("getData", {}))
-        monkeypatch.setattr(dashboard.dashboardService, "pullDataInParallel", record("pullDataInParallel", {}))
         monkeypatch.setattr(manager.managementService, "generateReport", record("generateReport", ""))
         monkeypatch.setattr(reporting.reportingService, "generatePanelChart", generatePanelChart)
         monkeypatch.setattr(blends.blendService, "createDataBlend", record("createDataBlend", None))
@@ -191,6 +190,11 @@ def clientFor(user=USER):
     return TestClient(app)
 
 
+def expectedWork(name):
+    service = COMPUTE_ROUTES[name][3]
+    return [service] if service else []
+
+
 def call(client, name):
     method, path, body, _ = COMPUTE_ROUTES[name]
     return client.request(method, path, json=body)
@@ -210,13 +214,13 @@ def test_trial_account_reaches_compute(entitlements, projects, work, name):
     # requireActiveSubscription is false for trials, so using it here would fail this.
     entitlements.current = TRIAL
     assert call(clientFor(), name).status_code == 200
-    assert work.calls == [COMPUTE_ROUTES[name][3]]
+    assert work.calls == expectedWork(name)
 
 
 @compute
 def test_paying_account_reaches_compute(entitlements, projects, work, name):
     assert call(clientFor(), name).status_code == 200
-    assert work.calls == [COMPUTE_ROUTES[name][3]]
+    assert work.calls == expectedWork(name)
 
 
 @compute
@@ -239,6 +243,14 @@ def test_each_request_reads_the_entitlement_once(entitlements, projects, work, n
 def test_entitlement_read_stays_off_the_event_loop(entitlements, projects, work, name):
     call(clientFor(), name)
     assert entitlements.readOnEventLoop == [False]
+
+
+def test_dashboard_refresh_answers_success_and_runs_nothing(entitlements, projects, work):
+    # Its only work was re-reading databases saved in connections.json, which nothing has written since 2026-01 (ISS-058).
+    response = clientFor().get(f"/dashboard/dashboardRefresh/{PROJECT}")
+    assert response.status_code == 200
+    assert response.json() == {"status": "SUCCESS", "message": "Data refreshed successfully."}
+    assert work.calls == []
 
 
 @pytest.mark.parametrize("body", [

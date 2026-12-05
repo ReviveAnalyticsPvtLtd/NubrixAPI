@@ -17,9 +17,8 @@ from utils.exceptionHandler import CustomException
 from utils.storageListing import listProjectFiles
 from utils.codeExecutor import REPLManager, replManager, _remove_code_fences
 from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
-from sqlalchemy import URL, create_engine
 from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
-from utils.storedTables import decodeStoredTable, tableReadException, tableWriteException, writeStoredTableToPath
+from utils.storedTables import decodeStoredTable, tableReadException
 from utils.logger import logger
 from utils.mapPointLabels import ensureScatterMapPointLabels
 from api.commons import client
@@ -37,8 +36,6 @@ from api.models import (
     GetData
 )
 import builtins
-import pandas as pd
-import tempfile
 import uuid
 import json
 import os
@@ -801,120 +798,6 @@ class DashboardService:
             exception = tableReadException(e) or CustomException(e)
             logger.error(exception)
             raise exception
-        
-    @staticmethod   
-    def _pullData(connection: dict):
-        """
-        Retrieve data from a database connection as a pandas DataFrame.
 
-        Args:
-            connection (dict): Dictionary containing database connection details,
-                including type, user, password, host, port, db, and table.
-
-        Returns:
-            pandas.DataFrame: DataFrame containing the contents of the specified table.
-
-        Raises:
-            CustomException: For any errors during data retrieval or connection issues.
-        """
-        if connection.get("type") == "MySQL/PostgreSQL":
-            connStr = URL.create(
-                "mysql+pymysql",
-                username=connection.get("user"),
-                password=connection.get("password"),
-                host=connection.get("host"),
-                port=connection.get("port"),
-                database=connection.get("db"),
-            )
-            engine = create_engine(connStr)
-            dataFrame = pd.read_sql(f"SELECT * FROM {connection.get('table')}", engine, parse_dates = True)
-            return dataFrame
-        else:
-            ...
-        
-    def _updateMetadataShapes(self, projectId: str, shapes: dict) -> None:
-        """Override the row/column counts in metadata.json with fresh deterministic values.
-
-        Args:
-            projectId (str): The project identifier.
-            shapes (dict): ``{tableName: [rows, cols]}`` from the just-refreshed data.
-        """
-        try:
-            files = [x.get("name") for x in client.storage.from_("AnalyticsHub").list(path = projectId, options = {"search": "metadata.json"})]
-            if "metadata.json" not in files:
-                return
-            metadata = readJson(projectId, "metadata.json")
-            changed = False
-            for tableName, shape in shapes.items():
-                if metadata.get(tableName, {}).get("shape") != shape:
-                    metadata.setdefault(tableName, {})["shape"] = shape
-                    changed = True
-            if not changed:
-                return
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(metadata, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                client.storage.from_("AnalyticsHub").upload(
-                    path = f"{projectId}/metadata.json",
-                    file = buffer.getvalue(),
-                    file_options = {"upsert": "true"}
-                )
-        except Exception as e:
-            logger.warning(f"Failed to update metadata shapes after refresh for {projectId}: {e}")
-
-    def pullDataInParallel(self, projectId: str) -> dict:
-        """
-        Retrieve data from multiple databases in parallel and upload results to the NubrixAI storage bucket.
-
-        Args:
-            projectId (str): The project identifier used to locate the connections.json file.
-
-        Returns:
-            dict: Dictionary containing the operation status, e.g., {"status": "SUCCESS"}.
-
-        Raises:
-            CustomException: For any errors encountered during data extraction or upload.
-        """
-        try:
-            if "connections.json" in [x.get("name") for x in client.storage.from_("AnalyticsHub").list(path = projectId, options = {"search": "connections.json"})]:
-                databaseConnections = readJson(projectId, "connections.json")
-            else:
-                return {"status": "SUCCESS"}
-            connections = databaseConnections.values()
-            with ThreadPoolExecutor(max_workers = 4) as executor:
-                futures = [executor.submit(self._pullData, connection) for connection in connections]
-                results = [x.result() for x in futures]
-                results = {connection.get("table"): result for connection, result in zip(connections, results)}
-            try:
-                for result in results:
-                    # A folder rather than an open temporary file, which other writers cannot reopen on every platform.
-                    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-                        path = os.path.join(folder, "table.parquet")
-                        writeStoredTableToPath(results[result], projectId, result, path)
-                        _ = self.client.storage.from_("AnalyticsHub").upload(
-                            file = path,
-                            path = f"{projectId}/{result + '.parquet'}",
-                            file_options = {"upsert": "true"}
-                        )
-                # Deterministically refresh row/column counts in metadata.json so
-                # they never drift from the just-refreshed parquet files.
-                shapes = {name: [int(len(df.index)), int(len(df.columns))] for name, df in results.items()}
-                self._updateMetadataShapes(projectId, shapes)
-            finally:
-                # Drop the cached tables so fetch/classify see the new data, even when a later upload
-                # failed after earlier tables were already replaced.
-                try:
-                    from utils.initMethods import invalidate_data_cache
-                    invalidate_data_cache(projectId=projectId)
-                except Exception as e:
-                    logger.warning(f"Failed to invalidate data cache after refresh for {projectId}: {e}")
-            updateProjectModifiedAt(projectId)
-            return {"status": "SUCCESS"}
-        except Exception as e:
-            # A table over the size limit is refused with its own 413; any other failure stays a generic 500.
-            exception = tableWriteException(e) or CustomException(e)
-            logger.error(exception)
-            raise exception
-    
 
 dashboardService = DashboardService()
