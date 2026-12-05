@@ -185,9 +185,5 @@ async def getAllColumns(projectId: str, user: UserContext = Depends(requireProdu
 @router.get("/dashboardRefresh/{projectId}")
 async def dashboardRefresh(projectId: str, user: UserContext = Depends(requireTrialOrAbove)):
     await asyncio.to_thread(requireProjectOwner, projectId, user)
-    try:
-        result = dashboardService.pullDataInParallel(projectId = projectId)
-        result.update({"message": "Data refreshed successfully."})
-        return ORJSONResponse(status_code = 200, content = result)
-    except CustomException as e:
-        raiseHttpException(e)
+    # Nothing to re-read: the database step read connections.json, which nothing has written since 2026-01 (ISS-058).
+    return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "message": "Data refreshed successfully."})

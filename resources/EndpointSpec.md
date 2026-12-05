@@ -1300,15 +1300,15 @@ All routes under `/api/latest/dashboard/`.
 
 ### 8.8 `GET /api/latest/dashboard/dashboardRefresh/{projectId}`
 
-Refresh all widget data in parallel.
+Answers success and re-reads nothing: the client then reloads the widgets through `getData`. (It used to re-read the database connections an old loader saved in `connections.json`; nothing has written that file since January 2026, ISS-058.) A project the account does not own answers `404 PROJECT_NOT_FOUND`.
 
 **Auth:** Required + `requireTrialOrAbove` (`403 FEATURE_BLOCKED` when the account has no access)
 
 **Response (200):**
 ```json
 {
-  "message": "Data refreshed successfully.",
-  "pageData": [ ... ]
+  "status": "SUCCESS",
+  "message": "Data refreshed successfully."
 }
 ```
 
