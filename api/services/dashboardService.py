@@ -17,6 +17,7 @@ from utils.exceptionHandler import CustomException
 from utils.storageListing import listProjectFiles
 from utils.codeExecutor import REPLManager, replManager, _remove_code_fences
 from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
+import sqlalchemy
 from sqlalchemy import URL, create_engine
 from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from utils.storedTables import decodeStoredTable, tableReadException, tableWriteException, writeStoredTableToPath
@@ -827,7 +828,9 @@ class DashboardService:
                 database=connection.get("db"),
             )
             engine = create_engine(connStr)
-            dataFrame = pd.read_sql(f"SELECT * FROM {connection.get('table')}", engine, parse_dates = True)
+            # the dialect quotes the name, so reserved words, spaces and hyphens read the table they name (ISS-022)
+            query = sqlalchemy.select(sqlalchemy.text("*")).select_from(sqlalchemy.table(connection.get("table")))
+            dataFrame = pd.read_sql(query, engine, parse_dates = True)
             return dataFrame
         else:
             ...
