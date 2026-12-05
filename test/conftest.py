@@ -98,16 +98,23 @@ def _schemaCacheFailsFast(request):
 
 
 class _ThreadLocks:
-    """Stands in for Redis behind utils.dashboardLock: one in-process lock per name, so no test reaches Redis."""
+    """Stands in for Redis behind utils.dashboardLock: one in-process lock per name, so no test reaches Redis.
+
+    `waiting` counts acquires blocked on a held lock, so a test can see a writer wait.
+    """
 
     def __init__(self):
         import threading
         self._guard = threading.Lock()
         self._locks = {}
+        self.waiting = 0
 
     def lock(self, name, timeout=None, blocking_timeout=None, thread_local=True):
         import threading
         from redis.exceptions import LockNotOwnedError
+        # A thread-local token breaks `async with`, which takes and gives back the lock on different threads.
+        assert not thread_local, "dashboard locks must not use thread-local tokens"
+        locks = self
         with self._guard:
             held = self._locks.setdefault(name, threading.Lock())
 
@@ -115,7 +122,16 @@ class _ThreadLocks:
             owned = False
 
             def acquire(self):
-                self.owned = held.acquire(timeout=-1 if blocking_timeout is None else blocking_timeout)
+                if held.acquire(blocking=False):
+                    self.owned = True
+                    return True
+                with locks._guard:
+                    locks.waiting += 1
+                try:
+                    self.owned = held.acquire(timeout=-1 if blocking_timeout is None else blocking_timeout)
+                finally:
+                    with locks._guard:
+                        locks.waiting -= 1
                 return self.owned
 
             def release(self):

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -128,8 +129,10 @@ def _waitsThenSavesOnTheNewest(files, write):
     with dashboardConfigLock("p1"):
         writer = threading.Thread(target=run)
         writer.start()
-        writer.join(0.5)
-        assert writer.is_alive(), "the writer saved without waiting for the dashboard lock"
+        deadline = time.monotonic() + 10
+        while dashboardLock._client.waiting == 0 and writer.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert writer.is_alive() and dashboardLock._client.waiting == 1, "the writer saved without waiting for the dashboard lock"
         files["dashboardConfig.json"]["other"] = copy.deepcopy(SAVED_MEANWHILE)
     writer.join(10)
     assert not writer.is_alive() and not errors, errors
@@ -155,6 +158,34 @@ def test_reportingBatchWaitsForTheLockAndKeepsTheOtherSave(monkeypatch):
     saved = _waitsThenSavesOnTheNewest(files, _reportingBatch(monkeypatch, files))
 
     assert _ids(saved["pg"])[:2] == ["A", "B"] and len(saved["pg"]["widgets"]) == 3
+
+
+def test_reportingBatchNamesANewPageWithTheLockFree(monkeypatch):
+    """The page-naming model call has no timeout of its own, so it must never run while the batch holds the lock."""
+    from api.services import reportingService as rs
+
+    files = {"insights.json": {"insights": []}}
+    namedWithLockFree = []
+
+    class NameChain:
+        def invoke(self, inputs, config=None):
+            try:
+                with dashboardConfigLock("p1"):
+                    namedWithLockFree.append(True)
+            except DashboardBusyError:
+                namedWithLockFree.append(False)
+            return " Sales KPIs "
+
+    monkeypatch.setattr(dashboardLock, "WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(rs, "buildLlmChain", lambda *args, **kwargs: NameChain())
+    monkeypatch.setattr("utils.llm.getLangfuseConfig", lambda **kwargs: {})
+
+    page = _reportingBatch(monkeypatch, files)()
+
+    assert namedWithLockFree == [True]
+    assert page["name"] == "Sales KPIs" and page["isAutomatic"] is True
+    saved = files["dashboardConfig.json"]
+    assert [p["name"] for p in saved.values()] == ["Sales KPIs"] and len(next(iter(saved.values()))["widgets"]) == 1
 
 
 def test_aWriterThatWaitsTooLongIsRefusedWith503(monkeypatch):
