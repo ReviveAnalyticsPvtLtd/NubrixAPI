@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import psycopg2
 import pytest
+from psycopg2.errors import InsufficientPrivilege
 from psycopg2.extensions import parse_dsn
 
 from test.test_manual_billing_postgres_integration import BASELINE
@@ -64,5 +65,53 @@ def test_tracked_migration_chain_and_catalog_contracts():
               (SELECT user_id FROM public."WebhookEvents") = 'migration-fixture-user'
         """)
         assert cursor.fetchone() == (True,) * 11
+
+        # Browser roles keep only the pricing anchor; the backend role keeps its rights.
+        cursor.execute("""
+            SELECT c.relname, r.role, p.privilege
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN (VALUES ('anon'), ('authenticated')) r(role)
+            CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+                'TRUNCATE', 'REFERENCES', 'TRIGGER']) p(privilege)
+            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')
+              AND has_table_privilege(r.role, c.oid, p.privilege)
+            ORDER BY 1, 2, 3
+        """)
+        assert cursor.fetchall() == [
+            ("pricing_catalog_state", "anon", "SELECT"),
+            ("pricing_catalog_state", "authenticated", "SELECT"),
+        ]
+        cursor.execute("""
+            SELECT
+              NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                CROSS JOIN (VALUES ('anon'), ('authenticated')) r(role)
+                WHERE n.nspname = 'public' AND c.relkind = 'S'
+                  AND has_sequence_privilege(r.role, c.oid, 'USAGE,SELECT,UPDATE')
+              ),
+              (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.transformations'::regclass),
+              (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.message_store'::regclass),
+              has_table_privilege('service_role', 'public.transformations',
+                  'SELECT,INSERT,UPDATE,DELETE')
+        """)
+        assert cursor.fetchone() == (True,) * 4
+
+        cursor.execute("CREATE TABLE public.browser_role_default_probe (id integer)")
+        cursor.execute("""
+            SELECT has_table_privilege('anon', 'public.browser_role_default_probe', 'SELECT'),
+                   has_table_privilege('authenticated', 'public.browser_role_default_probe', 'SELECT')
+        """)
+        assert cursor.fetchone() == (False, False)
+
+        cursor.execute("SAVEPOINT browser_role_probe")
+        cursor.execute("SET LOCAL ROLE anon")
+        with pytest.raises(InsufficientPrivilege):
+            cursor.execute("SELECT count(*) FROM public.transformations")
+        cursor.execute("ROLLBACK TO SAVEPOINT browser_role_probe")
+        cursor.execute("SET LOCAL ROLE service_role")
+        cursor.execute("SELECT count(*) FROM public.transformations")
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("RESET ROLE")
         # Closing the connection rolls back the rehearsal. The separate release
         # contract directory is outside the migration chain by design.
