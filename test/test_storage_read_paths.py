@@ -204,7 +204,7 @@ def test_exportToDashboardAppendsToTheStoredPage(storage, client):
     storage.putJson(PROJECT, "dashboardConfig.json", _dashboard())
     details = types.SimpleNamespace(
         projectId=PROJECT, page="page1", chartType="bar", title="t", label="l", xLabels="x",
-        yLabels="y", data={}, map=None, layout={}, generatedCode="code",
+        yLabels="y", data={}, map=None, layout={}, generatedCode="code", stacked=None,
     )
 
     dashboardModule.dashboardService.exportToDashboard(details)
