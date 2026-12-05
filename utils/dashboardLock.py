@@ -1,0 +1,79 @@
+"""
+dashboardLock.py
+
+One writer at a time for a project's dashboardConfig.json, across every API process and replica.
+
+Each dashboard write reads the whole file, changes it and uploads it whole, so two overlapping writes lose one.
+A writer holds this lock from its read to its upload. Work that takes long (widget re-runs, chart generation)
+stays outside it.
+"""
+
+__all__ = ["DashboardBusyError", "dashboardConfigLock"]
+
+import asyncio
+import os
+
+import redis
+from redis.exceptions import LockError, RedisError
+
+from utils.exceptionHandler import CustomException
+from utils.logger import logger
+
+# A hold is a few storage calls; the reporting batch also names a new automatic page (one short LLM call).
+HOLD_SECONDS = 60
+WAIT_SECONDS = 20
+BUSY_MESSAGE = "This dashboard is being saved. Please try again in a moment."
+
+_client = None
+
+
+class DashboardBusyError(CustomException):
+    """The lock stayed held for the whole wait, or Redis could not be reached. Nothing was written."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error, statusCode=503, uiMessage=BUSY_MESSAGE)
+
+
+def _redis() -> redis.Redis:
+    """Build the client on first use, so importing needs no Redis settings."""
+    global _client
+    if _client is None:
+        _client = redis.Redis(
+            host=os.environ["REDIS_HOST"],
+            port=int(os.environ["REDIS_PORT"]),
+            password=os.environ["REDIS_PASSWORD"],
+            socket_connect_timeout=5,
+            socket_timeout=10,
+        )
+    return _client
+
+
+class dashboardConfigLock:
+    """Hold the project's dashboard lock for a `with` or `async with` block; raise DashboardBusyError when it can't."""
+
+    def __init__(self, projectId: str) -> None:
+        self._projectId = projectId
+        # Not thread-local: `async with` takes and gives back the lock on worker threads that may differ.
+        self._lock = _redis().lock(f"dashboardConfig:{projectId}", timeout=HOLD_SECONDS,
+                                   blocking_timeout=WAIT_SECONDS, thread_local=False)
+
+    def __enter__(self) -> None:
+        try:
+            acquired = self._lock.acquire()
+        except RedisError as error:
+            raise DashboardBusyError(error) from error
+        if not acquired:
+            raise DashboardBusyError(TimeoutError(f"Dashboard of project {self._projectId} stayed locked for {WAIT_SECONDS} s"))
+
+    def __exit__(self, *_) -> None:
+        try:
+            self._lock.release()
+        except (LockError, RedisError) as error:
+            # The write is done. A lock that ran out first means another writer may have overlapped this one.
+            logger.warning(f"Dashboard lock of project {self._projectId} was not released cleanly: {type(error).__name__}")
+
+    async def __aenter__(self) -> None:
+        await asyncio.to_thread(self.__enter__)
+
+    async def __aexit__(self, *_) -> None:
+        await asyncio.to_thread(self.__exit__)

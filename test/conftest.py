@@ -95,3 +95,40 @@ def _schemaCacheFailsFast(request):
 
     with mock.patch("utils.tableSchemas._client", side_effect=ConnectionError("no Redis in unit tests")):
         yield
+
+
+class _ThreadLocks:
+    """Stands in for Redis behind utils.dashboardLock: one in-process lock per name, so no test reaches Redis."""
+
+    def __init__(self):
+        import threading
+        self._guard = threading.Lock()
+        self._locks = {}
+
+    def lock(self, name, timeout=None, blocking_timeout=None, thread_local=True):
+        import threading
+        from redis.exceptions import LockNotOwnedError
+        with self._guard:
+            held = self._locks.setdefault(name, threading.Lock())
+
+        class _Lock:
+            owned = False
+
+            def acquire(self):
+                self.owned = held.acquire(timeout=-1 if blocking_timeout is None else blocking_timeout)
+                return self.owned
+
+            def release(self):
+                if not self.owned:
+                    raise LockNotOwnedError("not held")
+                self.owned = False
+                held.release()
+
+        return _Lock()
+
+
+@pytest.fixture(autouse=True)
+def _dashboardLocksInProcess(monkeypatch):
+    from utils import dashboardLock
+    monkeypatch.setattr(dashboardLock, "_client", _ThreadLocks())
+    yield
