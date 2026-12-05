@@ -490,6 +490,51 @@ def test_aConcurrentEditAbortsWithoutWriting(tmp_path, monkeypatch, capsys):
     assert "concurrent" in out.err
 
 
+def test_aDashboardSaveInProgressAbortsWithoutWriting(tmp_path, monkeypatch):
+    """The check and the write hold the service's dashboard lock; a lock held past the wait stops the job before them."""
+    from utils import dashboardLock
+
+    _Fakes(monkeypatch, plans={"q": _request("one")}, charts={_sql("one"): SAVED})
+    store = _store(_config(_widget("w1", SAVED, query="q")))
+    original = store.files[CONFIG]
+    monkeypatch.setattr(dashboardLock, "WAIT_SECONDS", 0.1)
+
+    with dashboardLock.dashboardConfigLock(PROJECT):
+        assert _run(tmp_path, store, "--write") == 1
+
+    assert ("write", CONFIG, True) not in store.log and store.files[CONFIG] == original
+    assert _report(tmp_path)["abortReason"] == "dashboardLocked"
+
+
+def test_theWriteTakesTheDashboardLockWithRedisSwitchedBackOn(tmp_path, monkeypatch):
+    """Redis is cut off while widgets are checked; the lock lives in Redis, so it must be taken after that ends."""
+    import redis.connection
+    from utils import dashboardLock
+
+    connect = redis.connection.AbstractConnection.connect
+    reachable = []
+
+    class Client:
+        def lock(self, name, **kwargs):
+            class Lock:
+                def acquire(self):
+                    reachable.append(redis.connection.AbstractConnection.connect is connect)
+                    return True
+
+                def release(self):
+                    pass
+
+            return Lock()
+
+    _Fakes(monkeypatch, plans={"q": _request("one")}, charts={_sql("one"): SAVED})
+    store = _store(_config(_widget("w1", SAVED, query="q")))
+    monkeypatch.setattr(dashboardLock, "_client", Client())
+
+    assert _run(tmp_path, store, "--write") == 0
+    assert reachable == [True]
+    assert _report(tmp_path)["outcome"] == "written"
+
+
 def test_aConfigThatCannotBeReadAgainAborts(tmp_path, monkeypatch):
     _Fakes(monkeypatch, plans={"q": _request("one")}, charts={_sql("one"): SAVED})
     store = _store(_config(_widget("w1", SAVED, query="q")))

@@ -95,3 +95,60 @@ def _schemaCacheFailsFast(request):
 
     with mock.patch("utils.tableSchemas._client", side_effect=ConnectionError("no Redis in unit tests")):
         yield
+
+
+class _ThreadLocks:
+    """Stands in for Redis behind utils.dashboardLock: one in-process lock per name, so no test reaches Redis.
+
+    `waiting` counts acquires blocked on a held lock, so a test can see a writer wait.
+    """
+
+    def __init__(self):
+        import threading
+        self._guard = threading.Lock()
+        self._locks = {}
+        self.waiting = 0
+
+    def lock(self, name, timeout=None, blocking_timeout=None, thread_local=True):
+        import threading
+        from redis.exceptions import LockNotOwnedError
+        # A thread-local token breaks `async with`, which takes and gives back the lock on different threads.
+        assert not thread_local, "dashboard locks must not use thread-local tokens"
+        locks = self
+        with self._guard:
+            held = self._locks.setdefault(name, threading.Lock())
+
+        class _Lock:
+            owned = False
+
+            def acquire(self):
+                if held.acquire(blocking=False):
+                    self.owned = True
+                    return True
+                with locks._guard:
+                    locks.waiting += 1
+                try:
+                    self.owned = held.acquire(timeout=-1 if blocking_timeout is None else blocking_timeout)
+                finally:
+                    with locks._guard:
+                        locks.waiting -= 1
+                return self.owned
+
+            def release(self):
+                if not self.owned:
+                    raise LockNotOwnedError("not held")
+                self.owned = False
+                held.release()
+
+        return _Lock()
+
+
+@pytest.fixture(autouse=True)
+def _dashboardLocksInProcess():
+    # Not through monkeypatch: an autouse fixture that requests it sets monkeypatch up before _schemaCacheFailsFast,
+    # so a test's own monkeypatch of tableSchemas._client then restores that fixture's mock after it ended.
+    from utils import dashboardLock
+    saved = dashboardLock._client
+    dashboardLock._client = _ThreadLocks()
+    yield
+    dashboardLock._client = saved

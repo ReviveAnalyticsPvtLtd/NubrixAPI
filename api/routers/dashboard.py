@@ -44,7 +44,7 @@ async def createPage(details: CreatePage, user: UserContext = Depends(requirePro
     """
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
-        pageId = dashboardService.createPage(details = details)
+        pageId = await asyncio.to_thread(dashboardService.createPage, details = details)
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "pageId": pageId})
     except CustomException as e:
         raiseHttpException(e)
@@ -139,7 +139,7 @@ async def editWidgetPosition(details: EditWidgetPosition, user: UserContext = De
     """
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
-        pageInfo = dashboardService.editWidgetPosition(details = details)
+        pageInfo = await asyncio.to_thread(dashboardService.editWidgetPosition, details = details)
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "pageData": pageWithCardText(pageInfo)})
     except CustomException as e:
         raiseHttpException(e)
@@ -158,7 +158,7 @@ async def deleteDashboardElement(details: DeleteDashboardElement, user: UserCont
     """
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
-        dashboardService.deleteDashboardElement(details = details)
+        await asyncio.to_thread(dashboardService.deleteDashboardElement, details = details)
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "message": "element deleted successfully."})
     except CustomException as e:
         raiseHttpException(e)
