@@ -144,7 +144,11 @@ class _ThreadLocks:
 
 
 @pytest.fixture(autouse=True)
-def _dashboardLocksInProcess(monkeypatch):
+def _dashboardLocksInProcess():
+    # Not through monkeypatch: an autouse fixture that requests it sets monkeypatch up before _schemaCacheFailsFast,
+    # so a test's own monkeypatch of tableSchemas._client then restores that fixture's mock after it ended.
     from utils import dashboardLock
-    monkeypatch.setattr(dashboardLock, "_client", _ThreadLocks())
+    saved = dashboardLock._client
+    dashboardLock._client = _ThreadLocks()
     yield
+    dashboardLock._client = saved
