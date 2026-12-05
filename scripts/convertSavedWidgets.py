@@ -75,8 +75,9 @@ again.
      moment later, which undoes every conversion; that is `changedAfterWrite`, and the job is run again.
 A failure at 3 or 4 aborts with the live config untouched. A failure at 5 is never restored automatically: the live
 config is read once more and reported as `writeLanded`, `writeNotApplied`, `changedBySomeoneElse` or `unreadable`.
-Storage has no conditional write, so 4 and 7 narrow the window a concurrent save can slip through and say when one
-did; they cannot close it. Run the job while the project is quiet.
+Steps 4 and 5 hold the service's dashboard lock (`utils.dashboardLock`), so no service save lands between them; the
+job therefore needs the service's Redis, and when it cannot take the lock it stops with `dashboardLocked` before 4,
+writing nothing. 6 and 7 stay as checks. Run the job while the project is quiet.
 
 Nothing is charged and nothing is traced: the workflow runs with no callbacks, and Langfuse and LangSmith are off for
 the whole job even when their keys are set (`_noTracing`). No `.env` file is read. Redis is cut off for the run
@@ -135,6 +136,7 @@ from nubrix.components.chartRequest import (
     rowLimit,
 )
 from scripts import chartEval
+from utils.dashboardLock import DashboardBusyError, dashboardConfigLock
 from utils.mapPointLabels import ensureScatterMapPointLabels
 
 CONFIG = "dashboardConfig.json"
@@ -1851,8 +1853,11 @@ def _readConfig(store) -> tuple[bytes, dict]:
     return original, config
 
 
-def _write(store, original: bytes, newBytes: bytes, replaced: int, report: dict, save) -> None:
-    """Backup, check for a concurrent edit, write, verify. Every abort before the write leaves the live config untouched."""
+def _write(store, project: str, original: bytes, newBytes: bytes, replaced: int, report: dict, save) -> None:
+    """Backup, check for a concurrent edit, write, verify. Every abort before the write leaves the live config untouched.
+
+    The check and the write hold the service's dashboard lock, so no service save can land between them.
+    """
     backup = f"dashboardConfig.backup-{_utcNow().strftime('%Y%m%dT%H%M%SZ')}.json"
     report["backupAttempted"] = backup
     save()
@@ -1865,6 +1870,15 @@ def _write(store, original: bytes, newBytes: bytes, replaced: int, report: dict,
     # Named only now: an unverified name may not exist, or may belong to another run.
     report["backup"] = backup
     save()
+    try:
+        with dashboardConfigLock(project):
+            _checkAndWrite(store, original, newBytes, replaced, report)
+    except DashboardBusyError:
+        raise _Abort("dashboardLocked")
+
+
+def _checkAndWrite(store, original: bytes, newBytes: bytes, replaced: int, report: dict) -> None:
+    """Write the new config only if the live one is still the original; verify it, and say what is live when it fails."""
     try:
         live = bytes(store.read(CONFIG))
     except Exception:
@@ -1978,7 +1992,7 @@ def _convert(args, store, stub: dict | None, report: dict, save) -> None:
         report["outcome"] = "nothingToWrite"
         return
     newBytes = _configBytes(updated)
-    _write(store, original, newBytes, replaced, report, save)
+    _write(store, args.project, original, newBytes, replaced, report, save)
     report.update(outcome="written", written=replaced)
     try:
         modifiedAfter = store.projectModifiedAt()

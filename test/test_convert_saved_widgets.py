@@ -490,6 +490,22 @@ def test_aConcurrentEditAbortsWithoutWriting(tmp_path, monkeypatch, capsys):
     assert "concurrent" in out.err
 
 
+def test_aDashboardSaveInProgressAbortsWithoutWriting(tmp_path, monkeypatch):
+    """The check and the write hold the service's dashboard lock; a lock held past the wait stops the job before them."""
+    from utils import dashboardLock
+
+    _Fakes(monkeypatch, plans={"q": _request("one")}, charts={_sql("one"): SAVED})
+    store = _store(_config(_widget("w1", SAVED, query="q")))
+    original = store.files[CONFIG]
+    monkeypatch.setattr(dashboardLock, "WAIT_SECONDS", 0.1)
+
+    with dashboardLock.dashboardConfigLock(PROJECT):
+        assert _run(tmp_path, store, "--write") == 1
+
+    assert ("write", CONFIG, True) not in store.log and store.files[CONFIG] == original
+    assert _report(tmp_path)["abortReason"] == "dashboardLocked"
+
+
 def test_aConfigThatCannotBeReadAgainAborts(tmp_path, monkeypatch):
     _Fakes(monkeypatch, plans={"q": _request("one")}, charts={_sql("one"): SAVED})
     store = _store(_config(_widget("w1", SAVED, query="q")))
