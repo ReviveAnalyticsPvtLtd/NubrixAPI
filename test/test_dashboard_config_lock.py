@@ -231,3 +231,17 @@ def test_asyncWithTakesAndGivesBackTheLock():
     asyncio.run(hold())
     with dashboardConfigLock("p1"):
         pass
+
+
+def test_reportingBatchSavesAStackedChartStacked(monkeypatch):
+    from api.services import reportingService as rs
+    files = _files()
+    batch = _reportingBatch(monkeypatch, files)
+    chart = {"chartType": "bar", "title": "kpi", "xLabels": "X", "yLabels": "Y",
+             "data": {"labels": [], "datasets": []}, "stacked": True}
+    monkeypatch.setattr(rs.ReportingService, "_generateSingleChartForParallel",
+                        staticmethod(lambda *args, **kwargs: {"finalOutput": chart, "generatedCode": "code"}))
+
+    batch()
+
+    assert files["dashboardConfig.json"]["pg"]["widgets"][-1]["stacked"] is True

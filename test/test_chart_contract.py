@@ -164,3 +164,13 @@ def test_tableCellMustBeJsonSafe(bad):
 def test_tableCellsOfNestedSafeValuesAreAccepted():
     chart = {"chartType": "table", "title": "t", "columns": ["a"], "data": [{"a": {"k": [1, "x", None, True]}}]}
     assert contractErrors(chart) == []
+
+
+@pytest.mark.parametrize("chartType", ["bar", "area"])
+def test_stackedBarAndAreaPass(chartType):
+    assert contractErrors({**GOLDEN[chartType], "stacked": True}) == []
+
+
+@pytest.mark.parametrize("chartType, value", [("line", True), ("pie", True), ("bar", "true"), ("bar", False), ("area", 1)])
+def test_stackedOnAnotherTypeOrNotTrueIsReported(chartType, value):
+    assert contractErrors({**GOLDEN[chartType], "stacked": value}) != []

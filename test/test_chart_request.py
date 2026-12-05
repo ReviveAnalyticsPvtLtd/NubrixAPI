@@ -193,3 +193,25 @@ def test_chartRequestTextGivesEmptyProvenance():
 def test_decodeDeeplyNestedJsonDoesNotRaiseRecursionError():
     text = "{" + '"a":{' * 100000 + "}" * 100001
     assert decodeGeneratedCode(text) is None
+
+
+@pytest.mark.parametrize("chartType", ["bar", "area"])
+def test_stackedBarAndAreaRoundTripThroughGeneratedCode(chartType):
+    request = makeRequest(chartType, {"x": "a", "y": "b", "series": "s"}, stacked=True)
+    text = encodeGeneratedCode(request)
+    assert '"stacked":true' in text
+    assert decodeGeneratedCode(text) == request
+
+
+def test_unstackedRequestKeepsItsGeneratedCodeUnchanged():
+    """`stacked: false` is the default, so a saved request reads the same before and after this flag existed."""
+    request = makeRequest("bar", stacked=False)
+    assert request.stacked is None
+    assert "stacked" not in encodeGeneratedCode(request)
+
+
+@pytest.mark.parametrize("chartType", ["line", "histogram", "radar", "pie", "scatter", "table"])
+def test_stackedIsRefusedForEveryOtherChartType(chartType):
+    with pytest.raises(ValidationError) as error:
+        makeRequest(chartType, stacked=True)
+    assert "stacked" in str(error.value) and '"area"' in str(error.value)

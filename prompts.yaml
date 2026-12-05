@@ -2866,6 +2866,7 @@ sqlChartGeneratorPrompt: |
     - "sql": the query as one JSON string. Escape every double quote inside it as \" and keep it on one line.
     - "encoding": an object mapping chart roles to result column names (see the role rules). Leave out every role the chart type does not use.
     - "datasetLabels": optional object from a value column name to the legend name to show, for example {{"online_revenue": "Online"}}. Leave it out when the column name already reads well: the backend turns "units_sold" into "Units Sold".
+    - "stacked": true only when the question asks for a stacked chart; it draws the datasets on top of each other, so each x shows their total. Only "bar" and "area" take it: for a stacked line chart use "area". Leave it out otherwise.
 
     No other keys are allowed, in the object or in "encoding".
 
@@ -3152,6 +3153,7 @@ sqlChartRepairPrompt: |
     - "sql": the query as one JSON string. Escape every double quote inside it as \" and keep it on one line.
     - "encoding": an object mapping chart roles to result column names (see the role rules). Leave out every role the chart type does not use.
     - "datasetLabels": optional object from a value column name to the legend name to show, for example {{"online_revenue": "Online"}}. Leave it out when the column name already reads well: the backend turns "units_sold" into "Units Sold".
+    - "stacked": true only when the question asks for a stacked chart; it draws the datasets on top of each other, so each x shows their total. Only "bar" and "area" take it: for a stacked line chart use "area". Leave it out otherwise.
 
     No other keys are allowed, in the object or in "encoding".
 

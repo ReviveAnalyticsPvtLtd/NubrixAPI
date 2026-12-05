@@ -728,3 +728,26 @@ def test_pivotSingleColumnAndEmptyResult():
     assert list(data["x"]) == ["b", "a", "c"]
     empty = pa.table({"s": pa.array([], pa.string()), "q": pa.array([], pa.string()), "n": pa.array([], pa.int64())})
     assert buildChart(request, empty)["data"] == {}
+
+
+@pytest.mark.parametrize("chartType", ["bar", "area"])
+def test_stackedRequestGivesAStackedChart(chartType):
+    request = makeRequest(chartType, {"x": "contract", "y": "n", "series": "internet"}, stacked=True)
+    table = pa.table({"contract": ["Monthly", "Monthly", "Yearly"], "internet": ["DSL", "Fiber", "DSL"], "n": [5, 7, 2]})
+    chart = build(request, table)
+    assert chart["stacked"] is True
+    assert chart["data"] == {
+        "labels": ["Monthly", "Yearly"],
+        "datasets": [{"label": "DSL", "data": [5, 2]}, {"label": "Fiber", "data": [7, None]}],
+    }
+
+
+def test_emptyStackedResultStaysStacked():
+    request = makeRequest("bar", {"x": "a", "y": "n", "series": "s"}, stacked=True)
+    chart = build(request, pa.table({"a": pa.array([], pa.string()), "s": pa.array([], pa.string()), "n": pa.array([], pa.int64())}))
+    assert chart["stacked"] is True and chart["data"] == {"labels": [], "datasets": []}
+
+
+def test_unstackedChartHasNoStackedKey():
+    chart = build(makeRequest("bar", {"x": "a", "y": "n"}), pa.table({"a": ["x"], "n": [1]}))
+    assert "stacked" not in chart
