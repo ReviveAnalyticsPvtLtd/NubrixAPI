@@ -383,3 +383,17 @@ def test_aValueThatRoundsToTenThousandIsExportedAsItsNumber(monkeypatch):
     service.exportToDashboard(_details("10K"))
 
     assert _saved(service)["data"] == 9999.996
+
+
+@pytest.mark.parametrize("stacked", [True, None])
+def test_aStackedChartIsSavedStackedAndOthersGetNoKey(monkeypatch, stacked):
+    service, manager, renderer, _ = _setup(monkeypatch)
+    data = {"labels": ["a"], "datasets": [{"label": "s", "data": [1]}]}
+
+    service.exportToDashboard(ExportToDashboard(projectId="p1", page="pg", chartType="bar", title="t", data=data,
+                                                layout={"x": 0}, generatedCode=_request("bar"), stacked=stacked))
+
+    saved = _saved(service)
+    assert saved.get("stacked") is stacked and ("stacked" in saved) is bool(stacked)
+    renderer.assert_not_called()
+    manager.run.assert_not_called()

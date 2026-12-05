@@ -894,6 +894,8 @@ class ReportingService:
                         }
                         if chartType in ("geoMap", "geo-map") and "map" in chart_output:
                             dashboard_widget["map"] = chart_output["map"]
+                        if chart_output.get("stacked") is True:
+                            dashboard_widget["stacked"] = True
                         newWidgets.append(dashboard_widget)
             
                 allWidgets = existingWidgets + newWidgets

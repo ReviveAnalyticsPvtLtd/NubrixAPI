@@ -178,6 +178,7 @@ class ExportToDashboard(BaseModel):
     map: dict | None = None
     layout: dict[str, int]
     generatedCode: str
+    stacked: bool | None = None
 
 class CopyWidget(BaseModel):
     projectId: str
