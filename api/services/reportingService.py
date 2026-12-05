@@ -848,7 +848,8 @@ class ReportingService:
 
                 if not pageId:
                     # Named under the lock only when every page was deleted since the read above.
-                    dashboardName = dashboardName or await self._nameDashboard(details.projectId, userId, uniqueQueries, metadata)
+                    if dashboardName is None:
+                        dashboardName = await self._nameDashboard(details.projectId, userId, uniqueQueries, metadata)
 
                     # Create a new dashboard page
                     pageId = str(uuid.uuid4())
