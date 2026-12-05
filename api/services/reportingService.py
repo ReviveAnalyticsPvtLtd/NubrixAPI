@@ -28,6 +28,7 @@ from utils.initMethods import fetch_data, scan_data
 from utils.projectStorage import authHeaders, objectUrl
 from nubrix.utils import readYaml
 from utils.logger import logger
+from utils.dashboardLock import DashboardBusyError, dashboardConfigLock
 from api.commons import client
 import httpx
 import redis
@@ -798,132 +799,134 @@ class ReportingService:
                 ]
                 responses = [f.result() for f in futures]
 
-            # Check if there is already an existing dashboard configuration
-            file_exists = "dashboardConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = details.projectId, options = {"search": "dashboardConfig.json"})]
-            dashboardConfig = {}
-            if file_exists:
-                dashboardConfig = await self._fetchJson(self._projectMetadataUrl(details.projectId, "dashboardConfig.json"))
+            # The chart runs above stay outside the lock; naming a new automatic page (one short LLM call) is inside it.
+            async with dashboardConfigLock(details.projectId):
+                # Check if there is already an existing dashboard configuration
+                file_exists = "dashboardConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = details.projectId, options = {"search": "dashboardConfig.json"})]
+                dashboardConfig = {}
+                if file_exists:
+                    dashboardConfig = await self._fetchJson(self._projectMetadataUrl(details.projectId, "dashboardConfig.json"))
 
-            # Find the existing automatic page
-            pageId = None
-            for pid, pdata in dashboardConfig.items():
-                if pdata.get("isAutomatic"):
-                    pageId = pid
-                    break
+                # Find the existing automatic page
+                pageId = None
+                for pid, pdata in dashboardConfig.items():
+                    if pdata.get("isAutomatic"):
+                        pageId = pid
+                        break
 
-            # Fallback for old automatic dashboard which didn't have the isAutomatic flag
-            if not pageId and dashboardConfig:
-                pageId = list(dashboardConfig.keys())[0]
+                # Fallback for old automatic dashboard which didn't have the isAutomatic flag
+                if not pageId and dashboardConfig:
+                    pageId = list(dashboardConfig.keys())[0]
 
-            if not pageId:
-                # Generate a dynamic dashboard name only if creating a new one
-                from utils.llm import getLangfuseConfig
-                dashboardNameChain = buildLlmChain("DASHBOARDNAMEGENERATOR", "dashboardNameGeneratorPrompt", fallbackTokens=64)
-                nameConfig = getLangfuseConfig(
-                    trace_name="DashboardNameGenerator", projectId=details.projectId, userId=userId,
-                    tags=["reporting", "dashboardNaming"],
-                )
-                if userId:
-                    nameConfig.setdefault("callbacks", []).append(
-                        CreditTrackingCallback(userId=userId, operationType="dashboard_naming")
+                if not pageId:
+                    # Generate a dynamic dashboard name only if creating a new one
+                    from utils.llm import getLangfuseConfig
+                    dashboardNameChain = buildLlmChain("DASHBOARDNAMEGENERATOR", "dashboardNameGeneratorPrompt", fallbackTokens=64)
+                    nameConfig = getLangfuseConfig(
+                        trace_name="DashboardNameGenerator", projectId=details.projectId, userId=userId,
+                        tags=["reporting", "dashboardNaming"],
                     )
-                dashboardName = await loop.run_in_executor(
-                    None,
-                    lambda: dashboardNameChain.invoke(
-                        {
-                            "queries": "\n".join(uniqueQueries),
-                            "metadata": json.dumps(metadata)
-                        },
-                        config=nameConfig or None,
-                    ).strip(),
-                )
+                    if userId:
+                        nameConfig.setdefault("callbacks", []).append(
+                            CreditTrackingCallback(userId=userId, operationType="dashboard_naming")
+                        )
+                    dashboardName = await loop.run_in_executor(
+                        None,
+                        lambda: dashboardNameChain.invoke(
+                            {
+                                "queries": "\n".join(uniqueQueries),
+                                "metadata": json.dumps(metadata)
+                            },
+                            config=nameConfig or None,
+                        ).strip(),
+                    )
 
-                # Create a new dashboard page
-                pageId = str(uuid.uuid4())
-                dashboardConfig[pageId] = {"name": dashboardName, "isAutomatic": True, "widgets": []}
+                    # Create a new dashboard page
+                    pageId = str(uuid.uuid4())
+                    dashboardConfig[pageId] = {"name": dashboardName, "isAutomatic": True, "widgets": []}
 
-            # Export to dashboard
-            pageDict = dashboardConfig.get(pageId)
+                # Export to dashboard
+                pageDict = dashboardConfig.get(pageId)
             
-            existingWidgets = pageDict.get("widgets", [])
-            newWidgets = []
+                existingWidgets = pageDict.get("widgets", [])
+                newWidgets = []
             
-            for widget, originalQuery in zip(responses, uniqueQueries):
-                widgetId = str(uuid.uuid4())
-                chart_output = widget.get("finalOutput", {})
-                chartType = chart_output.get("chartType")
-                data = chart_output.get("data")
-                if chartType == "card":
-                    newWidgets.append({
-                        "id": widgetId,
-                        "chartType": chartType,
-                        "title": widget.get("finalOutput", {}).get("title"),
-                        "label": widget.get("finalOutput", {}).get("label"),
-                        "xLabels": widget.get("finalOutput", {}).get("xLabels"),
-                        "yLabels": widget.get("finalOutput", {}).get("yLabels"),
-                        "data": data,
-                        "query": originalQuery,
-                        "layout": {"x": 0, "y": 0, "w": 4, "h": 6},
-                        "generatedCode": widget.get("generatedCode")
-                    })
-                else:
-                    dashboard_widget = {
-                        "id": widgetId,
-                        "chartType": chartType,
-                        "title": chart_output.get("title"),
-                        "label": chart_output.get("label"),
-                        "xLabels": chart_output.get("xLabels"),
-                        "yLabels": chart_output.get("yLabels"),
-                        "data": data,
-                        "query": originalQuery,
-                        "layout": {"x": 0, "y": 0, "w": 6, "h": 10},
-                        "generatedCode": widget.get("generatedCode")
-                    }
-                    if chartType in ("geoMap", "geo-map") and "map" in chart_output:
-                        dashboard_widget["map"] = chart_output["map"]
-                    newWidgets.append(dashboard_widget)
+                for widget, originalQuery in zip(responses, uniqueQueries):
+                    widgetId = str(uuid.uuid4())
+                    chart_output = widget.get("finalOutput", {})
+                    chartType = chart_output.get("chartType")
+                    data = chart_output.get("data")
+                    if chartType == "card":
+                        newWidgets.append({
+                            "id": widgetId,
+                            "chartType": chartType,
+                            "title": widget.get("finalOutput", {}).get("title"),
+                            "label": widget.get("finalOutput", {}).get("label"),
+                            "xLabels": widget.get("finalOutput", {}).get("xLabels"),
+                            "yLabels": widget.get("finalOutput", {}).get("yLabels"),
+                            "data": data,
+                            "query": originalQuery,
+                            "layout": {"x": 0, "y": 0, "w": 4, "h": 6},
+                            "generatedCode": widget.get("generatedCode")
+                        })
+                    else:
+                        dashboard_widget = {
+                            "id": widgetId,
+                            "chartType": chartType,
+                            "title": chart_output.get("title"),
+                            "label": chart_output.get("label"),
+                            "xLabels": chart_output.get("xLabels"),
+                            "yLabels": chart_output.get("yLabels"),
+                            "data": data,
+                            "query": originalQuery,
+                            "layout": {"x": 0, "y": 0, "w": 6, "h": 10},
+                            "generatedCode": widget.get("generatedCode")
+                        }
+                        if chartType in ("geoMap", "geo-map") and "map" in chart_output:
+                            dashboard_widget["map"] = chart_output["map"]
+                        newWidgets.append(dashboard_widget)
             
-            allWidgets = existingWidgets + newWidgets
-            cards = [w for w in allWidgets if w.get("chartType") == "card"]
-            otherWidgets = [w for w in allWidgets if w.get("chartType") != "card"]
+                allWidgets = existingWidgets + newWidgets
+                cards = [w for w in allWidgets if w.get("chartType") == "card"]
+                otherWidgets = [w for w in allWidgets if w.get("chartType") != "card"]
             
-            current_y = 0
-            current_x = 0
-            
-            for card in cards:
-                card["layout"] = {
-                    "x": current_x,
-                    "y": current_y,
-                    "w": 4,
-                    "h": 6
-                }
-                current_x += 4
-                if current_x >= 12:
-                    current_x = 0
-                    current_y += 6
-            
-            if current_x > 0:
-                current_y += 6
+                current_y = 0
                 current_x = 0
-                
-            for widget in otherWidgets:
-                widget["layout"] = {
-                    "x": current_x,
-                    "y": current_y,
-                    "w": 6,
-                    "h": 10
-                }
-                current_x += 6
-                if current_x >= 12:
+            
+                for card in cards:
+                    card["layout"] = {
+                        "x": current_x,
+                        "y": current_y,
+                        "w": 4,
+                        "h": 6
+                    }
+                    current_x += 4
+                    if current_x >= 12:
+                        current_x = 0
+                        current_y += 6
+            
+                if current_x > 0:
+                    current_y += 6
                     current_x = 0
-                    current_y += 10
+                
+                for widget in otherWidgets:
+                    widget["layout"] = {
+                        "x": current_x,
+                        "y": current_y,
+                        "w": 6,
+                        "h": 10
+                    }
+                    current_x += 6
+                    if current_x >= 12:
+                        current_x = 0
+                        current_y += 10
                     
-            pageDict["widgets"] = cards + otherWidgets
-            dashboardConfig[pageId] = pageDict
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"}) 
+                pageDict["widgets"] = cards + otherWidgets
+                dashboardConfig[pageId] = pageDict
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"}) 
             
             # Updating insights.json
             for insight in insights.get("insights"):
@@ -937,6 +940,8 @@ class ReportingService:
                 self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/insights.json", file = buffer.getvalue(), file_options = {"upsert": "true"})  
             updateProjectModifiedAt(details.projectId)
             return dashboardConfig.get(pageId) 
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
