@@ -696,9 +696,6 @@ class UserErasureRepository:
                 self._deleteByUser(cursor, "Workspaces", '"ownerId"', userId)
                 self._deleteByUser(cursor, "credit_balances", "user_id", userId)
                 self._deleteByUser(cursor, 'subscription_purchase_drafts', 'user_id', userId)
-                self._deleteByUser(
-                    cursor, "credit_balances_backup_pre_019", "user_id", userId
-                )
                 self._deleteByUser(cursor, "subscriptions", "user_id", userId)
                 self._deleteByUser(cursor, "Sessions", '"userId"', userId)
                 self._deleteByUser(cursor, "Users", '"userId"', userId)
@@ -717,7 +714,6 @@ class UserErasureRepository:
             ("Projects", '"ownerUserId"'),
             ("subscriptions", "user_id"),
             ("credit_balances", "user_id"),
-            ("credit_balances_backup_pre_019", "user_id"),
             ("Invoices", '"userId"'),
             ("billing_events", "user_id"),
             ("WebhookEvents", "user_id"),
