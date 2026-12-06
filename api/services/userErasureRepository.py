@@ -674,14 +674,6 @@ class UserErasureRepository:
                         """,
                         (projectIds,),
                     )
-                if self._tableExists(cursor, "message_store"):
-                    cursor.execute(
-                        """
-                        delete from public.message_store
-                        where user_id = %s or project_id = any(%s)
-                        """,
-                        (userId, projectIds),
-                    )
                 self._deleteByUser(
                     cursor,
                     "admin_free_trial_extensions",
@@ -720,7 +712,6 @@ class UserErasureRepository:
             ("subscriptions", "user_id"),
             ("credit_balances", "user_id"),
             ("credit_balances_backup_pre_019", "user_id"),
-            ("message_store", "user_id"),
             ("Invoices", '"userId"'),
             ("billing_events", "user_id"),
             ("WebhookEvents", "user_id"),

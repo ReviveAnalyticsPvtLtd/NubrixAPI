@@ -91,11 +91,28 @@ def test_tracked_migration_chain_and_catalog_contracts():
                   AND has_sequence_privilege(r.role, c.oid, 'USAGE,SELECT,UPDATE')
               ),
               (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.transformations'::regclass),
-              (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.message_store'::regclass),
               has_table_privilege('service_role', 'public.transformations',
                   'SELECT,INSERT,UPDATE,DELETE')
         """)
-        assert cursor.fetchone() == (True,) * 4
+        assert cursor.fetchone() == (True,) * 3
+
+        # The unused chat table and the duplicate or dead indexes are gone; the unique
+        # indexes that serve the same lookups remain.
+        cursor.execute("""
+            SELECT
+              to_regclass('public.message_store') IS NULL,
+              to_regclass('public.idx_sessions_access_token') IS NULL,
+              to_regclass('public.idx_users_email') IS NULL,
+              to_regclass('public.idx_credit_balances_user_unique') IS NULL,
+              to_regclass('public.idx_subscriptions_canonical_lookup') IS NULL,
+              to_regclass('public.idx_invoices_status_due') IS NULL,
+              to_regclass('public.idx_subscriptions_one_canonical') IS NOT NULL,
+              EXISTS (SELECT 1 FROM pg_index WHERE indrelid = 'public."Sessions"'::regclass AND indisunique),
+              EXISTS (SELECT 1 FROM pg_index WHERE indrelid = 'public."Users"'::regclass AND indisunique
+                  AND indkey::text = (SELECT attnum::text FROM pg_attribute
+                      WHERE attrelid = 'public."Users"'::regclass AND attname = 'email'))
+        """)
+        assert cursor.fetchone() == (True,) * 9
 
         cursor.execute("CREATE TABLE public.browser_role_default_probe (id integer)")
         cursor.execute("""
