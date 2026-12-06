@@ -21,6 +21,7 @@ from nubrix.triggers.tasks.adminSessionCleanupTask import (
     ADMIN_SESSIONS_TABLE,
     AUDIT_RETENTION_DAYS,
     SESSION_RETENTION_DAYS,
+    USER_SESSIONS_TABLE,
     AdminSessionCleanupTask,
 )
 
@@ -112,6 +113,32 @@ def test_keeps_sessions_inside_the_retention_window():
     assert result["sessionsDeleted"] == 1
     remaining = [row["id"] for row in client.rows[ADMIN_SESSIONS_TABLE]]
     assert remaining == ["recent"]
+
+
+def test_deletes_user_sessions_once_they_expire():
+    expired = (FIXED_NOW - timedelta(minutes=1)).isoformat()
+    live = (FIXED_NOW + timedelta(hours=1)).isoformat()
+    task, client = buildTask(rows={
+        ADMIN_SESSIONS_TABLE: [],
+        ADMIN_AUDIT_TABLE: [],
+        USER_SESSIONS_TABLE: [
+            {"id": "expired", "expiresAt": expired},
+            {"id": "live", "expiresAt": live},
+        ],
+    })
+
+    result = task.execute()
+
+    assert result["userSessionsDeleted"] == 1
+    assert [row["id"] for row in client.rows[USER_SESSIONS_TABLE]] == ["live"]
+
+
+def test_user_session_sweep_runs_even_when_the_admin_sweeps_fail():
+    task, client = buildTask(failTable=ADMIN_SESSIONS_TABLE)
+
+    task.execute()
+
+    assert any(call[0] == USER_SESSIONS_TABLE for call in client.deleteCalls)
 
 
 def test_keeps_audit_rows_that_outlive_sessions():
