@@ -730,7 +730,7 @@ def test_pivotSingleColumnAndEmptyResult():
     assert buildChart(request, empty)["data"] == {}
 
 
-@pytest.mark.parametrize("chartType", ["bar", "area"])
+@pytest.mark.parametrize("chartType", ["bar", "line", "area"])
 def test_stackedRequestGivesAStackedChart(chartType):
     request = makeRequest(chartType, {"x": "contract", "y": "n", "series": "internet"}, stacked=True)
     table = pa.table({"contract": ["Monthly", "Monthly", "Yearly"], "internet": ["DSL", "Fiber", "DSL"], "n": [5, 7, 2]})

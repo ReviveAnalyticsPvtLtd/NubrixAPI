@@ -195,8 +195,8 @@ def test_decodeDeeplyNestedJsonDoesNotRaiseRecursionError():
     assert decodeGeneratedCode(text) is None
 
 
-@pytest.mark.parametrize("chartType", ["bar", "area"])
-def test_stackedBarAndAreaRoundTripThroughGeneratedCode(chartType):
+@pytest.mark.parametrize("chartType", ["bar", "line", "area"])
+def test_stackedBarLineAndAreaRoundTripThroughGeneratedCode(chartType):
     request = makeRequest(chartType, {"x": "a", "y": "b", "series": "s"}, stacked=True)
     text = encodeGeneratedCode(request)
     assert '"stacked":true' in text
@@ -210,8 +210,8 @@ def test_unstackedRequestKeepsItsGeneratedCodeUnchanged():
     assert "stacked" not in encodeGeneratedCode(request)
 
 
-@pytest.mark.parametrize("chartType", ["line", "histogram", "radar", "pie", "scatter", "table"])
+@pytest.mark.parametrize("chartType", ["histogram", "radar", "pie", "scatter", "table"])
 def test_stackedIsRefusedForEveryOtherChartType(chartType):
     with pytest.raises(ValidationError) as error:
         makeRequest(chartType, stacked=True)
-    assert "stacked" in str(error.value) and '"area"' in str(error.value)
+    assert "stacked" in str(error.value) and '"line"' in str(error.value)

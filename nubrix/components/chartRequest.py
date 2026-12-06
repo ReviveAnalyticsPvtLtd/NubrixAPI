@@ -46,7 +46,7 @@ CHART_TYPES = (
 
 CATEGORY_TYPES = ("bar", "line", "area", "histogram", "radar", "pie", "doughnut", "polarArea")
 # Chart types whose datasets can be drawn on top of each other (`stacked`).
-STACKABLE_TYPES = ("bar", "area")
+STACKABLE_TYPES = ("bar", "line", "area")
 
 # Distinct labels a category chart may carry. The builder enforces it; the
 # launcher returns up to CATEGORY_ROW_LIMIT rows because long-form `series`
@@ -163,7 +163,7 @@ class ChartRequest(BaseModel):
                     f"{self.chartType} cannot combine several 'y' columns with the encoding role 'series'"
                 )
         if self.stacked and self.chartType not in STACKABLE_TYPES:
-            raise ValueError(f'{self.chartType} cannot be stacked: only "bar" and "area" take "stacked" (a stacked line is "area")')
+            raise ValueError(f'{self.chartType} cannot be stacked: only "bar", "line" and "area" take "stacked"')
         return self
 
 

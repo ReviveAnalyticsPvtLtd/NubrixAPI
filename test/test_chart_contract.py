@@ -166,11 +166,11 @@ def test_tableCellsOfNestedSafeValuesAreAccepted():
     assert contractErrors(chart) == []
 
 
-@pytest.mark.parametrize("chartType", ["bar", "area"])
-def test_stackedBarAndAreaPass(chartType):
+@pytest.mark.parametrize("chartType", ["bar", "line", "area"])
+def test_stackedBarLineAndAreaPass(chartType):
     assert contractErrors({**GOLDEN[chartType], "stacked": True}) == []
 
 
-@pytest.mark.parametrize("chartType, value", [("line", True), ("pie", True), ("bar", "true"), ("bar", False), ("area", 1)])
+@pytest.mark.parametrize("chartType, value", [("radar", True), ("pie", True), ("bar", "true"), ("bar", False), ("area", 1)])
 def test_stackedOnAnotherTypeOrNotTrueIsReported(chartType, value):
     assert contractErrors({**GOLDEN[chartType], "stacked": value}) != []

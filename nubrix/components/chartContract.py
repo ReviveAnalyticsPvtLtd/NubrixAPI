@@ -229,5 +229,5 @@ def contractErrors(chart: dict) -> list[str]:
     else:
         errors.append(f"unknown chartType '{chartType}'")
     if "stacked" in chart and (chart["stacked"] is not True or chartType not in STACKABLE_TYPES):
-        errors.append("stacked must be true, and only on a bar or area chart")
+        errors.append("stacked must be true, and only on a bar, line or area chart")
     return errors
