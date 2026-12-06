@@ -6,7 +6,7 @@ import pytest
 import redis
 from google.genai.errors import ClientError
 
-import utils.creditsAlert as creditsAlert
+import utils.slackAlert as slackAlert
 from utils.llm import getGenaiLlm
 
 WEBHOOK = "https://hooks.slack.test/services/T0/B0/x"
@@ -50,9 +50,9 @@ def alerts(monkeypatch):
         return type("Response", (), {"status_code": 200, "text": "ok"})()
 
     monkeypatch.setenv("SLACK_ALERT_WEBHOOK_URL", WEBHOOK)
-    monkeypatch.setattr(creditsAlert.httpx, "post", fakePost)
-    monkeypatch.setattr(creditsAlert, "_redisClient", lambda: _FakeRedis(keys, state["brokenRedis"]))
-    monkeypatch.setattr(creditsAlert, "_lastLocalAlert", None)
+    monkeypatch.setattr(slackAlert.httpx, "post", fakePost)
+    monkeypatch.setattr(slackAlert, "_redisClient", lambda: _FakeRedis(keys, state["brokenRedis"]))
+    monkeypatch.setattr(slackAlert, "_lastLocalAlert", {})
     return posts, keys, state
 
 
@@ -78,7 +78,7 @@ def test_depleted_credits_post_one_alert(monkeypatch, alerts, error):
     url, body = posts[0]
     assert url == WEBHOOK
     assert "credits are depleted" in body["text"]
-    assert keys == {creditsAlert.ALERT_KEY: 3600}
+    assert keys == {"alerts:geminiCreditsDepleted": 3600}
 
 
 def test_second_failure_within_the_hour_posts_nothing(monkeypatch, alerts):
@@ -142,9 +142,9 @@ def test_redis_down_still_alerts_once_per_process(monkeypatch, alerts):
 
 def test_a_failing_webhook_keeps_the_original_error(monkeypatch, alerts):
     def brokenPost(url, json, timeout):
-        raise creditsAlert.httpx.ConnectError("no route")
+        raise slackAlert.httpx.ConnectError("no route")
 
-    monkeypatch.setattr(creditsAlert.httpx, "post", brokenPost)
+    monkeypatch.setattr(slackAlert.httpx, "post", brokenPost)
     llm = _failingModel(monkeypatch, DEPLETED_429, "brokenwebhook")
 
     with pytest.raises(Exception, match="prepayment credits are depleted"):
