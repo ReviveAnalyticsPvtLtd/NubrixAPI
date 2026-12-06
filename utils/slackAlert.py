@@ -16,7 +16,12 @@ from redis.retry import Retry
 
 from utils.logger import logger
 
-_lastLocalAlert: dict[str, float] = {}
+# After a failed post the alert may retry after this long, not at once: a revoked or rate-limited webhook
+# would otherwise get one post per failing event.
+RETRY_AFTER_FAILURE_SECONDS = 300
+
+# Per-process fallback while Redis is down: alert name -> monotonic time before which it stays quiet.
+_localQuietUntil: dict[str, float] = {}
 
 
 def _redisClient() -> redis.Redis:
@@ -42,20 +47,20 @@ def _claimAlert(name: str, intervalSeconds: int) -> bool:
     except Exception as exc:
         logger.warning(f"slack_alert: Redis unavailable, deduplicating {name} in this process only ({type(exc).__name__})")
         now = time.monotonic()
-        last = _lastLocalAlert.get(name)
-        if last is not None and now - last < intervalSeconds:
+        if now < _localQuietUntil.get(name, 0):
             return False
-        _lastLocalAlert[name] = now
+        _localQuietUntil[name] = now + intervalSeconds
         return True
 
 
-def _releaseAlert(name: str) -> None:
-    """Let the next attempt post again after a failed post."""
-    _lastLocalAlert.pop(name, None)
+def _retrySoon(name: str, intervalSeconds: int) -> None:
+    """After a failed post, shorten the quiet time so a later event tries again."""
+    seconds = min(RETRY_AFTER_FAILURE_SECONDS, intervalSeconds)
+    _localQuietUntil[name] = time.monotonic() + seconds
     try:
         client = _redisClient()
         try:
-            client.delete(f"alerts:{name}")
+            client.set(f"alerts:{name}", "1", ex=seconds)
         finally:
             client.close()
     except Exception:
@@ -64,7 +69,10 @@ def _releaseAlert(name: str) -> None:
 
 def _post(webhook: str, text: str) -> int:
     # The transport, not httpx.post: httpx's client logs each request URL at INFO, Celery logs INFO, and the URL is the secret.
-    request = httpx.Request("POST", webhook, json={"text": text}, extensions={"timeout": httpx.Timeout(5).as_dict()})
+    request = httpx.Request(
+        "POST", webhook, json={"text": text}, headers={"User-Agent": "nubrix-alerts"},
+        extensions={"timeout": httpx.Timeout(5).as_dict()},
+    )
     with httpx.HTTPTransport() as transport:
         response = transport.handle_request(request)
         response.read()
@@ -86,5 +94,5 @@ def postSlackAlert(name: str, text: str, intervalSeconds: int) -> bool:
         logger.info(f"slack_alert: {name} sent")
         return True
     logger.error(f"slack_alert: {name} post failed ({reason})")
-    _releaseAlert(name)
+    _retrySoon(name, intervalSeconds)
     return False

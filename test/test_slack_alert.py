@@ -3,7 +3,6 @@
 import json
 import logging
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import utils.slackAlert as slackAlert
@@ -12,32 +11,42 @@ _realPost = slackAlert._post
 _realRedisClient = slackAlert._redisClient
 
 
-def test_bad_webhook_value_returns_false_and_frees_the_alert(monkeypatch, slackAlerts):
+def test_bad_webhook_value_returns_false_and_retries_soon(monkeypatch, slackAlerts):
     _, keys, _ = slackAlerts
     monkeypatch.setattr(slackAlert, "_post", _realPost)
     monkeypatch.setenv("SLACK_ALERT_WEBHOOK_URL", "not a url")
 
-    assert slackAlert.postSlackAlert("probe", "hello", 60) is False
-    assert keys == {}
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is False
+    assert keys == {"alerts:probe": slackAlert.RETRY_AFTER_FAILURE_SECONDS}
 
 
-def test_failed_post_lets_the_next_attempt_post(slackAlerts):
+def test_failed_post_retries_after_five_minutes_not_at_once(slackAlerts):
     posts, keys, state = slackAlerts
-    state["statuses"] = [500]
+    state["statuses"] = [404]
 
-    assert slackAlert.postSlackAlert("probe", "hello", 60) is False
-    assert keys == {}
-    assert slackAlert.postSlackAlert("probe", "hello", 60) is True
-    assert len(posts) == 2 and keys == {"alerts:probe": 60}
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is False
+    assert keys == {"alerts:probe": 300}
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is False
+    assert len(posts) == 1
+
+    keys.clear()  # the 5-minute key expired
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is True
+    assert len(posts) == 2 and keys == {"alerts:probe": 3600}
 
 
-def test_failed_post_frees_the_alert_when_redis_is_down(slackAlerts):
+def test_failed_post_retries_after_five_minutes_when_redis_is_down(monkeypatch, slackAlerts):
     posts, _, state = slackAlerts
-    state["brokenRedis"], state["statuses"] = True, [500]
+    state["brokenRedis"], state["statuses"] = True, [429]
+    clock = [1000.0]
+    monkeypatch.setattr(slackAlert, "time", type("Clock", (), {"monotonic": staticmethod(lambda: clock[0])}))
 
-    assert slackAlert.postSlackAlert("probe", "hello", 60) is False
-    assert slackAlert.postSlackAlert("probe", "hello", 60) is True
-    assert slackAlert.postSlackAlert("probe", "hello", 60) is False
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is False
+    clock[0] += 299
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is False
+    clock[0] += 1
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is True
+    clock[0] += 3599
+    assert slackAlert.postSlackAlert("probe", "hello", 3600) is False
     assert len(posts) == 2
 
 
@@ -77,10 +86,18 @@ def test_real_post_sends_slack_json_and_logs_no_url(monkeypatch, slackAlerts, ca
     assert not [r for r in caplog.records if "SECRETPART" in r.getMessage()]
 
 
-def test_redis_down_costs_one_attempt_not_retries(monkeypatch, slackAlerts):
-    # conftest points Redis at 127.0.0.1:1, where nothing listens.
-    monkeypatch.setattr(slackAlert, "_redisClient", _realRedisClient)
+def test_redis_down_costs_one_connection_attempt(monkeypatch, slackAlerts):
+    import socket
 
-    started = time.monotonic()
+    import redis.connection
+    attempts = []
+
+    def refuse(self):  # an unreachable host times out; redis-py retries timeouts by default
+        attempts.append(1)
+        raise socket.timeout("timed out")
+
+    monkeypatch.setattr(slackAlert, "_redisClient", _realRedisClient)
+    monkeypatch.setattr(redis.connection.Connection, "_connect", refuse)
+
     assert slackAlert._claimAlert("probe", 60) is True
-    assert time.monotonic() - started < 6
+    assert len(attempts) == 1

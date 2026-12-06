@@ -171,9 +171,6 @@ class _FakeAlertRedis:
         self.keys[key] = ex
         return True
 
-    def delete(self, key):
-        self.keys.pop(key, None)
-
     def close(self):
         pass
 
@@ -196,5 +193,5 @@ def slackAlerts(monkeypatch):
     monkeypatch.setenv("SLACK_ALERT_WEBHOOK_URL", SLACK_TEST_WEBHOOK)
     monkeypatch.setattr(slackAlert, "_post", fakePost)
     monkeypatch.setattr(slackAlert, "_redisClient", lambda: _FakeAlertRedis(keys, state))
-    monkeypatch.setattr(slackAlert, "_lastLocalAlert", {})
+    monkeypatch.setattr(slackAlert, "_localQuietUntil", {})
     return posts, keys, state
