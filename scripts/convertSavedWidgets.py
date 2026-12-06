@@ -157,7 +157,7 @@ _ROLLBACK_RULE = (
 _SETTLE_SECONDS = 5
 # The chart keys a refresh of a saved chart request replaces (`dashboardService._CHART_KEYS`), title aside: the
 # request carries the saved title. `columns` comes before `data` so a table's column order is named first.
-VISIBLE_KEYS = ("chartType", "xLabels", "yLabels", "label", "columns", "data", "map")
+VISIBLE_KEYS = ("chartType", "xLabels", "yLabels", "label", "columns", "data", "map", "stacked")
 # Chart types whose numbers the client draws as they are, so any float difference can show (see `_sameScalar`).
 EXACT_FLOAT_TYPES = ("scatter", "bubble", "radar", "geoMap")
 _PANEL_DEF = re.compile(r"^\s*def\s+panelChart\s*\(", re.MULTILINE)
@@ -317,7 +317,7 @@ def visibleDifference(saved: dict, new: dict, relTol: float = REL_TOL) -> str | 
     The first user-visible chart field where the new chart differs from the saved widget, or None.
 
     Compared, in this order, as both are shown (map point labels filled): `chartType`, `xLabels`, `yLabels`,
-    `label`, `columns`, `data`, `map`. A key that is missing equals a key that is None. Labels, datasets, table rows
+    `label`, `columns`, `data`, `map`, `stacked`. A key that is missing equals a key that is None. Labels, datasets, table rows
     and map points compare in order; every key of a dataset or a point must be on both sides with an equal value; a
     table's rows and a pivot's keys also keep their key order. A table's `columns` is its column order: `columns`
     when it has one, else its first row's keys. Integers are exact. Floats are exact for scatter, bubble, radar and
