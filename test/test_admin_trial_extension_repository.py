@@ -126,7 +126,8 @@ def test_create_extension_persists_one_idempotent_operation():
     )
 
     statements = " ".join(query.lower() for query, _ in connection.fakeCursor.executions)
-    assert "insert into public.admin_free_trial_extensions" in statements
+    assert "insert into public.admin_trial_adjustments" in statements
+    assert "values ('extend'" in statements
     assert "admin_free_trial_extension_batches" not in statements
     assert "admin_free_trial_extension_items" not in statements
     assert result == stored
@@ -175,7 +176,7 @@ def test_extend_user_commits_subscription_credit_and_single_operation():
     operationLockIndex = next(
         index
         for index, query in enumerate(statementList)
-        if "from public.admin_free_trial_extensions" in query
+        if "from public.admin_trial_adjustments" in query
         and "for update" in query
     )
     assert 'from public."users"' in statements
@@ -184,7 +185,7 @@ def test_extend_user_commits_subscription_credit_and_single_operation():
     assert "pg_advisory_xact_lock" in statements
     assert "update public.subscriptions" in statements
     assert "insert into public.credit_balances" in statements
-    assert "update public.admin_free_trial_extensions" in statements
+    assert "update public.admin_trial_adjustments" in statements
     assert "admin_free_trial_extension_items" not in statements
     assert advisoryIndex < operationLockIndex
     assert connection.commits == 1

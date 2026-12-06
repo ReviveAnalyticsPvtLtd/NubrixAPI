@@ -76,11 +76,11 @@ class AdminTrialExtensionRepository:
             with connection.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute(
                     f"""
-                    insert into public.admin_free_trial_extensions (
-                        idempotency_key, request_hash, user_id, requested_by,
-                        days, reason
+                    insert into public.admin_trial_adjustments (
+                        direction, idempotency_key, request_hash, user_id,
+                        requested_by, days, reason
                     )
-                    values (%s, %s, %s, %s, %s, %s)
+                    values ('EXTEND', %s, %s, %s, %s, %s, %s)
                     on conflict (idempotency_key) do nothing
                     returning {EXTENSION_SELECT}
                     """,
@@ -98,7 +98,7 @@ class AdminTrialExtensionRepository:
                     cursor.execute(
                         f"""
                         select {EXTENSION_SELECT}
-                        from public.admin_free_trial_extensions
+                        from public.admin_trial_adjustments
                         where idempotency_key = %s
                         limit 1
                         """,
@@ -133,8 +133,8 @@ class AdminTrialExtensionRepository:
                 cursor.execute(
                     f"""
                     select {EXTENSION_SELECT}
-                    from public.admin_free_trial_extensions
-                    where id = %s
+                    from public.admin_trial_adjustments
+                    where id = %s and direction = 'EXTEND'
                     limit 1
                     for update
                     """,
@@ -292,7 +292,7 @@ class AdminTrialExtensionRepository:
                 topupTokens = int(creditRow.get("topup_tokens") or 0)
                 cursor.execute(
                     f"""
-                    update public.admin_free_trial_extensions
+                    update public.admin_trial_adjustments
                     set subscription_id = %s, outcome = 'EXTENDED',
                         days_added = %s, previous_expiry = %s,
                         new_expiry = %s, credit_sync_status = 'PENDING',
@@ -300,7 +300,7 @@ class AdminTrialExtensionRepository:
                         credit_period_end = %s, credit_generation = %s,
                         access_still_banned = %s, error_code = null,
                         completed_at = %s, updated_at = %s
-                    where id = %s and outcome = 'PENDING'
+                    where id = %s and direction = 'EXTEND' and outcome = 'PENDING'
                     returning {EXTENSION_SELECT}
                     """,
                     (
@@ -367,11 +367,11 @@ class AdminTrialExtensionRepository:
     ) -> dict:
         cursor.execute(
             f"""
-            update public.admin_free_trial_extensions
+            update public.admin_trial_adjustments
             set outcome = 'FAILED', credit_sync_status = 'NOT_APPLICABLE',
                 access_still_banned = %s, error_code = %s,
                 completed_at = now(), updated_at = now()
-            where id = %s and outcome = 'PENDING'
+            where id = %s and direction = 'EXTEND' and outcome = 'PENDING'
             returning {EXTENSION_SELECT}
             """,
             (accessStillBanned, errorCode, extensionId),
@@ -387,11 +387,11 @@ class AdminTrialExtensionRepository:
             with connection.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute(
                     f"""
-                    update public.admin_free_trial_extensions
+                    update public.admin_trial_adjustments
                     set outcome = 'FAILED', credit_sync_status = 'NOT_APPLICABLE',
                         access_still_banned = false, error_code = %s,
                         completed_at = now(), updated_at = now()
-                    where id = %s and outcome = 'PENDING'
+                    where id = %s and direction = 'EXTEND' and outcome = 'PENDING'
                     returning {EXTENSION_SELECT}
                     """,
                     (errorCode, extensionId),
@@ -401,8 +401,8 @@ class AdminTrialExtensionRepository:
                     cursor.execute(
                         f"""
                         select {EXTENSION_SELECT}
-                        from public.admin_free_trial_extensions
-                        where id = %s
+                        from public.admin_trial_adjustments
+                        where id = %s and direction = 'EXTEND'
                         limit 1
                         """,
                         (extensionId,),
@@ -428,8 +428,8 @@ class AdminTrialExtensionRepository:
                 cursor.execute(
                     """
                     select user_id, subscription_id
-                    from public.admin_free_trial_extensions
-                    where id = %s
+                    from public.admin_trial_adjustments
+                    where id = %s and direction = 'EXTEND'
                     limit 1
                     """,
                     (extensionId,),
@@ -465,8 +465,8 @@ class AdminTrialExtensionRepository:
                 cursor.execute(
                     f"""
                     select {EXTENSION_SELECT}
-                    from public.admin_free_trial_extensions
-                    where id = %s
+                    from public.admin_trial_adjustments
+                    where id = %s and direction = 'EXTEND'
                     limit 1
                     for update
                     """,
@@ -505,9 +505,9 @@ class AdminTrialExtensionRepository:
 
                 cursor.execute(
                     f"""
-                    update public.admin_free_trial_extensions
+                    update public.admin_trial_adjustments
                     set credit_sync_status = %s, updated_at = now()
-                    where id = %s
+                    where id = %s and direction = 'EXTEND'
                     returning {EXTENSION_SELECT}
                     """,
                     (status, extensionId),
@@ -528,8 +528,8 @@ class AdminTrialExtensionRepository:
                 cursor.execute(
                     f"""
                     select {EXTENSION_SELECT}
-                    from public.admin_free_trial_extensions
-                    where id = %s
+                    from public.admin_trial_adjustments
+                    where id = %s and direction = 'EXTEND'
                     limit 1
                     """,
                     (extensionId,),
@@ -546,7 +546,7 @@ class AdminTrialExtensionRepository:
                 cursor.execute(
                     f"""
                     select {EXTENSION_SELECT}
-                    from public.admin_free_trial_extensions
+                    from public.admin_trial_adjustments
                     where credit_sync_status = 'PENDING'
                     order by created_at
                     limit %s

@@ -109,7 +109,8 @@ def postgres():
                          '20260823153903_add_user_access_bans.sql',
                          '20260823220448_create_admin_free_trial_extensions.sql',
                          '20260901194813_simplify_admin_trial_extensions.sql',
-                         '20260911120000_create_admin_free_trial_reductions.sql'):
+                         '20260911120000_create_admin_free_trial_reductions.sql',
+                         '20261206230000_merge_admin_trial_adjustments.sql'):
                 cursor.execute((ROOT/'supabase/migrations'/name).read_text())
             from scripts.manual_billing_migration_plan import buildMigrationPlan
             for migration in buildMigrationPlan(set(),'expand'):

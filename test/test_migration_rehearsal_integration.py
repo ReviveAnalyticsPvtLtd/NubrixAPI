@@ -128,6 +128,23 @@ def test_tracked_migration_chain_and_catalog_contracts():
         """)
         assert cursor.fetchone() == (True,) * 3
 
+        # Trial extensions and reductions share one ledger, and credit reconciliation reads it.
+        cursor.execute("""
+            SELECT
+              to_regclass('public.admin_trial_adjustments') IS NOT NULL,
+              (SELECT relrowsecurity FROM pg_class
+                  WHERE oid = 'public.admin_trial_adjustments'::regclass),
+              NOT has_table_privilege('anon', 'public.admin_trial_adjustments', 'SELECT'),
+              has_table_privilege('service_role', 'public.admin_trial_adjustments',
+                  'SELECT,INSERT,UPDATE,DELETE'),
+              pg_get_functiondef('public.reconcile_credit_balance_if_no_admin_refresh(text,bigint,bigint,timestamptz,timestamptz,timestamptz)'::regprocedure)
+                  LIKE '%admin_trial_adjustments%',
+              has_function_privilege('service_role',
+                  'public.reconcile_credit_balance_if_no_admin_refresh(text,bigint,bigint,timestamptz,timestamptz,timestamptz)',
+                  'EXECUTE')
+        """)
+        assert cursor.fetchone() == (True,) * 6
+
         cursor.execute("CREATE TABLE public.browser_role_default_probe (id integer)")
         cursor.execute("""
             SELECT has_table_privilege('anon', 'public.browser_role_default_probe', 'SELECT'),
