@@ -56,7 +56,7 @@ class AdminTrialReductionRepository:
                 cursor.execute(
                     f"""
                     select {REDUCTION_SELECT}
-                    from public.admin_free_trial_reductions
+                    from public.admin_trial_adjustments
                     where idempotency_key = %s
                     limit 1
                     """,
@@ -96,11 +96,11 @@ class AdminTrialReductionRepository:
                         raise AdminApiError(409, "User erasure is in progress")
                     cursor.execute(
                         f"""
-                        insert into public.admin_free_trial_reductions (
-                            idempotency_key, request_hash, user_id, requested_by,
-                            days, reason
+                        insert into public.admin_trial_adjustments (
+                            direction, idempotency_key, request_hash, user_id,
+                            requested_by, days, reason
                         )
-                        values (%s, %s, %s, %s, %s, %s)
+                        values ('REDUCE', %s, %s, %s, %s, %s, %s)
                         on conflict (idempotency_key) do nothing
                         returning {REDUCTION_SELECT}
                         """,
@@ -118,7 +118,7 @@ class AdminTrialReductionRepository:
                     cursor.execute(
                         f"""
                         select {REDUCTION_SELECT}
-                        from public.admin_free_trial_reductions
+                        from public.admin_trial_adjustments
                         where idempotency_key = %s
                         limit 1
                         """,
@@ -153,8 +153,8 @@ class AdminTrialReductionRepository:
                 cursor.execute(
                     f"""
                     select {REDUCTION_SELECT}
-                    from public.admin_free_trial_reductions
-                    where id = %s
+                    from public.admin_trial_adjustments
+                    where id = %s and direction = 'REDUCE'
                     limit 1
                     for update
                     """,
@@ -299,12 +299,12 @@ class AdminTrialReductionRepository:
                         WHERE user_id=%s AND subscription_id=%s AND plan_tier='free' ''', (newExpiry, now, userId, subscription['id']))
                 cursor.execute(
                     f"""
-                    update public.admin_free_trial_reductions
+                    update public.admin_trial_adjustments
                     set subscription_id = %s, outcome = 'REDUCED',
                         days_removed = %s, previous_expiry = %s,
                         new_expiry = %s, access_still_banned = %s,
                         error_code = null, completed_at = %s, updated_at = %s
-                    where id = %s and outcome = 'PENDING'
+                    where id = %s and direction = 'REDUCE' and outcome = 'PENDING'
                     returning {REDUCTION_SELECT}
                     """,
                     (
@@ -350,11 +350,11 @@ class AdminTrialReductionRepository:
     ) -> dict:
         cursor.execute(
             f"""
-            update public.admin_free_trial_reductions
+            update public.admin_trial_adjustments
             set outcome = 'FAILED', access_still_banned = %s,
                 error_code = %s, completed_at = clock_timestamp(),
                 updated_at = clock_timestamp()
-            where id = %s and outcome = 'PENDING'
+            where id = %s and direction = 'REDUCE' and outcome = 'PENDING'
             returning {REDUCTION_SELECT}
             """,
             (accessStillBanned, errorCode, reductionId),
@@ -376,7 +376,7 @@ class AdminTrialReductionRepository:
                 )
                 cursor.execute(
                     f"""
-                    update public.admin_free_trial_reductions
+                    update public.admin_trial_adjustments
                     set outcome = 'FAILED',
                         access_still_banned = coalesce((
                             select "isBanned" from public."Users"
@@ -384,7 +384,7 @@ class AdminTrialReductionRepository:
                         ), false),
                         error_code = %s, completed_at = clock_timestamp(),
                         updated_at = clock_timestamp()
-                    where id = %s and outcome = 'PENDING'
+                    where id = %s and direction = 'REDUCE' and outcome = 'PENDING'
                     returning {REDUCTION_SELECT}
                     """,
                     (userId, errorCode, reductionId),
@@ -394,8 +394,8 @@ class AdminTrialReductionRepository:
                     cursor.execute(
                         f"""
                         select {REDUCTION_SELECT}
-                        from public.admin_free_trial_reductions
-                        where id = %s
+                        from public.admin_trial_adjustments
+                        where id = %s and direction = 'REDUCE'
                         limit 1
                         """,
                         (reductionId,),

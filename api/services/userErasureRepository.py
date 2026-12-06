@@ -216,7 +216,7 @@ class UserErasureRepository:
                 self._scrubNotificationDeliveries(cursor, userId)
                 cursor.execute(
                     """
-                    update public.admin_free_trial_extensions
+                    update public.admin_trial_adjustments
                     set credit_sync_status = 'CANCELLED', updated_at = now()
                     where user_id = %s and credit_sync_status = 'PENDING'
                     """,
@@ -670,18 +670,16 @@ class UserErasureRepository:
                     cursor.execute(
                         """
                         delete from public.transformations
-                        where project_id = any(%s::uuid[])
+                        where project_id::text = any(%s)
                         """,
                         (projectIds,),
                     )
-                if self._tableExists(cursor, "message_store"):
-                    cursor.execute(
-                        """
-                        delete from public.message_store
-                        where user_id = %s or project_id = any(%s)
-                        """,
-                        (userId, projectIds),
-                    )
+                self._deleteByUser(
+                    cursor,
+                    "admin_trial_adjustments",
+                    "user_id",
+                    userId,
+                )
                 self._deleteByUser(
                     cursor,
                     "admin_free_trial_extensions",
@@ -720,10 +718,10 @@ class UserErasureRepository:
             ("subscriptions", "user_id"),
             ("credit_balances", "user_id"),
             ("credit_balances_backup_pre_019", "user_id"),
-            ("message_store", "user_id"),
             ("Invoices", '"userId"'),
             ("billing_events", "user_id"),
             ("WebhookEvents", "user_id"),
+            ("admin_trial_adjustments", "user_id"),
             ("admin_free_trial_extensions", "user_id"),
             ("admin_free_trial_reductions", "user_id"),
             ('subscription_purchase_drafts', 'user_id'),
@@ -760,7 +758,7 @@ class UserErasureRepository:
                 )
                 cursor.execute(
                     """
-                    update public.admin_free_trial_extensions
+                    update public.admin_trial_adjustments
                     set credit_sync_status = 'CANCELLED', updated_at = now()
                     where user_id = %s and credit_sync_status = 'PENDING'
                     """,

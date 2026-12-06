@@ -159,7 +159,7 @@ def test_create_request_persists_all_steps_and_freezes_billing_transactionally()
         for query, _params in connection.state["executed"]
     )
     assert any(
-        "update public.admin_free_trial_extensions" in query
+        "update public.admin_trial_adjustments" in query
         and "credit_sync_status = 'cancelled'" in query
         for query, _params in connection.state["executed"]
     )
@@ -385,11 +385,14 @@ def test_database_erasure_deletes_trial_reduction_ledger_before_subscription():
     )
     assert "admin_free_trial_reductions" in repository.deletedTables
     assert repository.deletedTables.index(
+        "admin_trial_adjustments"
+    ) < repository.deletedTables.index("subscriptions")
+    assert repository.deletedTables.index(
         "admin_free_trial_reductions"
     ) < repository.deletedTables.index("subscriptions")
 
 
-def test_database_erasure_casts_transformation_project_ids_to_uuid_array():
+def test_database_erasure_matches_transformation_project_ids_as_text():
     from api.services.userErasureRepository import UserErasureRepository
 
     connection = FakeConnection()
@@ -413,5 +416,5 @@ def test_database_erasure_casts_transformation_project_ids_to_uuid_array():
         for call in connection.state["executed"]
         if "delete from public.transformations" in call[0]
     )
-    assert "project_id = any(%s::uuid[])" in transformationDelete[0]
+    assert "project_id::text = any(%s)" in transformationDelete[0]
     assert transformationDelete[1] == (projectIds,)

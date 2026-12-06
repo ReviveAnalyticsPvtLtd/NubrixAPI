@@ -1,15 +1,17 @@
 """
 adminSessionCleanupTask.py
 
-Retention sweep for the admin auth tables.
+Retention sweep for the admin and user auth tables.
 
 Runs daily via Celery Beat. Admin tokens live eight hours, so `admin_sessions`
-rows become dead weight quickly; nothing else deletes them. Audit records are
-kept far longer because they are the durable record of who changed what.
+rows become dead weight quickly; nothing else deletes them. User `Sessions` rows
+are removed only on logout, and an expired one is never read again because the
+token's own expiry is rejected first. Audit records are kept far longer because
+they are the durable record of who changed what.
 
-Both tables are swept independently. A failure on one is logged and does not
-prevent the other from running, because the failure mode this guards against is
-a table quietly growing for months while its neighbour succeeds.
+Each table is swept independently. A failure on one is logged and does not
+prevent the others from running, because the failure mode this guards against is
+a table quietly growing for months while its neighbours succeed.
 """
 
 __version__ = "1.0.0"
@@ -18,6 +20,7 @@ __all__ = [
     "AdminSessionCleanupTask",
     "SESSION_RETENTION_DAYS",
     "AUDIT_RETENTION_DAYS",
+    "USER_SESSIONS_TABLE",
 ]
 
 
@@ -31,6 +34,7 @@ SESSION_RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 365
 ADMIN_SESSIONS_TABLE = "admin_sessions"
 ADMIN_AUDIT_TABLE = "admin_audit_log"
+USER_SESSIONS_TABLE = "Sessions"
 
 
 def utcNow() -> datetime:
@@ -39,7 +43,7 @@ def utcNow() -> datetime:
 
 class AdminSessionCleanupTask:
     """
-    Deletes expired admin sessions and aged admin audit records.
+    Deletes expired admin and user sessions and aged admin audit records.
     """
 
     def __init__(self, client=None, now=None):
@@ -61,9 +65,14 @@ class AdminSessionCleanupTask:
             (currentTime - timedelta(days=AUDIT_RETENTION_DAYS)).isoformat(),
         )
 
+        userSessionsDeleted = self._sweep(
+            USER_SESSIONS_TABLE, "expiresAt", currentTime.isoformat()
+        )
+
         result = {
             "sessionsDeleted": sessionsDeleted,
             "auditRowsDeleted": auditRowsDeleted,
+            "userSessionsDeleted": userSessionsDeleted,
         }
         logger.info(f"Admin session cleanup task finished: {result}")
         return result

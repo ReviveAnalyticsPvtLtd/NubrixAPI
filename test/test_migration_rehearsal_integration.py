@@ -91,11 +91,59 @@ def test_tracked_migration_chain_and_catalog_contracts():
                   AND has_sequence_privilege(r.role, c.oid, 'USAGE,SELECT,UPDATE')
               ),
               (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.transformations'::regclass),
-              (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.message_store'::regclass),
               has_table_privilege('service_role', 'public.transformations',
                   'SELECT,INSERT,UPDATE,DELETE')
         """)
-        assert cursor.fetchone() == (True,) * 4
+        assert cursor.fetchone() == (True,) * 3
+
+        # The unused chat table and the duplicate or dead indexes are gone; the unique
+        # indexes that serve the same lookups remain.
+        cursor.execute("""
+            SELECT
+              to_regclass('public.message_store') IS NULL,
+              to_regclass('public.idx_sessions_access_token') IS NULL,
+              to_regclass('public.idx_users_email') IS NULL,
+              to_regclass('public.idx_credit_balances_user_unique') IS NULL,
+              to_regclass('public.idx_subscriptions_canonical_lookup') IS NULL,
+              to_regclass('public.idx_invoices_status_due') IS NULL,
+              to_regclass('public.idx_subscriptions_one_canonical') IS NOT NULL,
+              EXISTS (SELECT 1 FROM pg_index WHERE indrelid = 'public."Sessions"'::regclass AND indisunique),
+              EXISTS (SELECT 1 FROM pg_index WHERE indrelid = 'public."Users"'::regclass AND indisunique
+                  AND indkey::text = (SELECT attnum::text FROM pg_attribute
+                      WHERE attrelid = 'public."Users"'::regclass AND attname = 'email'))
+        """)
+        assert cursor.fetchone() == (True,) * 9
+
+        # Unused project JSON columns are gone; transformations follow their project.
+        cursor.execute("""
+            SELECT
+              NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'Projects'
+                    AND column_name IN ('metadata', 'kpis', 'insights')),
+              (SELECT data_type FROM information_schema.columns WHERE table_schema = 'public'
+                  AND table_name = 'transformations' AND column_name = 'project_id') = 'text',
+              EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conname = 'transformations_project_id_fkey' AND confdeltype = 'c'
+                    AND confrelid = 'public."Projects"'::regclass)
+        """)
+        assert cursor.fetchone() == (True,) * 3
+
+        # Trial extensions and reductions share one ledger, and credit reconciliation reads it.
+        cursor.execute("""
+            SELECT
+              to_regclass('public.admin_trial_adjustments') IS NOT NULL,
+              (SELECT relrowsecurity FROM pg_class
+                  WHERE oid = 'public.admin_trial_adjustments'::regclass),
+              NOT has_table_privilege('anon', 'public.admin_trial_adjustments', 'SELECT'),
+              has_table_privilege('service_role', 'public.admin_trial_adjustments',
+                  'SELECT,INSERT,UPDATE,DELETE'),
+              pg_get_functiondef('public.reconcile_credit_balance_if_no_admin_refresh(text,bigint,bigint,timestamptz,timestamptz,timestamptz)'::regprocedure)
+                  LIKE '%admin_trial_adjustments%',
+              has_function_privilege('service_role',
+                  'public.reconcile_credit_balance_if_no_admin_refresh(text,bigint,bigint,timestamptz,timestamptz,timestamptz)',
+                  'EXECUTE')
+        """)
+        assert cursor.fetchone() == (True,) * 6
 
         cursor.execute("CREATE TABLE public.browser_role_default_probe (id integer)")
         cursor.execute("""
@@ -113,5 +161,8 @@ def test_tracked_migration_chain_and_catalog_contracts():
         cursor.execute("SELECT count(*) FROM public.transformations")
         assert cursor.fetchone()[0] == 1
         cursor.execute("RESET ROLE")
+        cursor.execute('''DELETE FROM public."Projects"''')
+        cursor.execute("SELECT count(*) FROM public.transformations")
+        assert cursor.fetchone()[0] == 0
         # Closing the connection rolls back the rehearsal. The separate release
         # contract directory is outside the migration chain by design.

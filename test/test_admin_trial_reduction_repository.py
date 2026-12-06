@@ -134,9 +134,10 @@ def test_create_reduction_persists_one_idempotent_operation():
     )
     insertIndex = next(
         index for index, query in enumerate(statementList)
-        if "insert into public.admin_free_trial_reductions" in query
+        if "insert into public.admin_trial_adjustments" in query
     )
     assert advisoryIndex < insertIndex
+    assert "values ('reduce'" in statementList[insertIndex]
     assert any('from public."users"' in query for query in statementList)
     assert any(
         "from public.subscriptions" in query
@@ -166,7 +167,7 @@ def test_create_reduction_rejects_erasure_before_inserting_ledger():
         )
 
     assert error.value.statusCode == 409
-    assert "insert into public.admin_free_trial_reductions" not in statements(
+    assert "insert into public.admin_trial_adjustments" not in statements(
         connection
     )
     assert connection.rollbacks == 1
@@ -314,7 +315,7 @@ def test_unexpected_failure_receipt_reads_current_ban_state():
     updateQuery, updateParams = next(
         (query, params)
         for query, params in connection.fakeCursor.executions
-        if "update public.admin_free_trial_reductions" in query.lower()
+        if "update public.admin_trial_adjustments" in query.lower()
     )
     assert "pg_advisory_xact_lock" in statements(connection)
     assert 'select "isbanned" from public."users"' in updateQuery.lower()
