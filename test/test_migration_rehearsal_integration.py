@@ -114,6 +114,20 @@ def test_tracked_migration_chain_and_catalog_contracts():
         """)
         assert cursor.fetchone() == (True,) * 9
 
+        # Unused project JSON columns are gone; transformations follow their project.
+        cursor.execute("""
+            SELECT
+              NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'Projects'
+                    AND column_name IN ('metadata', 'kpis', 'insights')),
+              (SELECT data_type FROM information_schema.columns WHERE table_schema = 'public'
+                  AND table_name = 'transformations' AND column_name = 'project_id') = 'text',
+              EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conname = 'transformations_project_id_fkey' AND confdeltype = 'c'
+                    AND confrelid = 'public."Projects"'::regclass)
+        """)
+        assert cursor.fetchone() == (True,) * 3
+
         cursor.execute("CREATE TABLE public.browser_role_default_probe (id integer)")
         cursor.execute("""
             SELECT has_table_privilege('anon', 'public.browser_role_default_probe', 'SELECT'),
@@ -130,5 +144,8 @@ def test_tracked_migration_chain_and_catalog_contracts():
         cursor.execute("SELECT count(*) FROM public.transformations")
         assert cursor.fetchone()[0] == 1
         cursor.execute("RESET ROLE")
+        cursor.execute('''DELETE FROM public."Projects"''')
+        cursor.execute("SELECT count(*) FROM public.transformations")
+        assert cursor.fetchone()[0] == 0
         # Closing the connection rolls back the rehearsal. The separate release
         # contract directory is outside the migration chain by design.

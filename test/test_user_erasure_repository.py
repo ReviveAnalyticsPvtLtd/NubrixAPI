@@ -413,5 +413,5 @@ def test_database_erasure_casts_transformation_project_ids_to_uuid_array():
         for call in connection.state["executed"]
         if "delete from public.transformations" in call[0]
     )
-    assert "project_id = any(%s::uuid[])" in transformationDelete[0]
+    assert "project_id::text = any(%s)" in transformationDelete[0]
     assert transformationDelete[1] == (projectIds,)

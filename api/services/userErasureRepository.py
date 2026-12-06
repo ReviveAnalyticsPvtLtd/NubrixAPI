@@ -670,7 +670,7 @@ class UserErasureRepository:
                     cursor.execute(
                         """
                         delete from public.transformations
-                        where project_id = any(%s::uuid[])
+                        where project_id::text = any(%s)
                         """,
                         (projectIds,),
                     )
