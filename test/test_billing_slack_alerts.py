@@ -6,7 +6,7 @@ import api.services.billing.billingMetricsService as billingMetricsModule
 import api.services.billing.reconciliationService as reconciliationModule
 from nubrix.triggers.tasks.billingMetricsTask import BillingMetricsTask
 from nubrix.triggers.tasks.reconciliationTask import ReconciliationTask
-from test.test_credits_alert import WEBHOOK, alerts  # noqa: F401  (shared fixture)
+WEBHOOK = "https://hooks.slack.test/services/T0/B0/x"  # the slackAlerts fixture in conftest.py sets this
 
 SIX_HOURS = 6 * 3600
 
@@ -29,8 +29,8 @@ def _metricsService(monkeypatch, alertList=None, error=None):
     monkeypatch.setattr(billingMetricsModule, "BillingMetricsService", FakeService)
 
 
-def test_high_billing_alert_posts_and_medium_does_not(monkeypatch, alerts):
-    posts, keys, _ = alerts
+def test_high_billing_alert_posts_and_medium_does_not(monkeypatch, slackAlerts):
+    posts, keys, _ = slackAlerts
     _metricsService(monkeypatch, [HIGH, MEDIUM])
 
     result = BillingMetricsTask().execute()
@@ -43,8 +43,8 @@ def test_high_billing_alert_posts_and_medium_does_not(monkeypatch, alerts):
     assert keys == {"alerts:billing:expiry_sweep_stale": SIX_HOURS}
 
 
-def test_same_billing_alert_posts_once_in_six_hours(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_same_billing_alert_posts_once_in_six_hours(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     _metricsService(monkeypatch, [HIGH])
 
     for _ in range(3):
@@ -53,8 +53,8 @@ def test_same_billing_alert_posts_once_in_six_hours(monkeypatch, alerts):
     assert len(posts) == 1
 
 
-def test_each_high_alert_type_posts_its_own_message(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_each_high_alert_type_posts_its_own_message(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     other = {**HIGH, "alertType": "unresolved_attempts", "message": "Unresolved payment attempts (7) exceeds threshold (5)"}
     _metricsService(monkeypatch, [HIGH, other])
 
@@ -63,8 +63,8 @@ def test_each_high_alert_type_posts_its_own_message(monkeypatch, alerts):
     assert len(posts) == 2
 
 
-def test_failed_metrics_task_posts_once(monkeypatch, alerts):
-    posts, keys, _ = alerts
+def test_failed_metrics_task_posts_once(monkeypatch, slackAlerts):
+    posts, keys, _ = slackAlerts
     _metricsService(monkeypatch, error=RuntimeError("supabase down"))
 
     for _ in range(2):
@@ -103,8 +103,8 @@ def _reconciliationTask(monkeypatch, summary=None, error=None):
     return task, rows
 
 
-def test_reconciliation_anomalies_post_once(monkeypatch, alerts):
-    posts, keys, _ = alerts
+def test_reconciliation_anomalies_post_once(monkeypatch, slackAlerts):
+    posts, keys, _ = slackAlerts
     task, rows = _reconciliationTask(monkeypatch, summary={"totalAnomalies": 3})
 
     for _ in range(2):
@@ -116,8 +116,8 @@ def test_reconciliation_anomalies_post_once(monkeypatch, alerts):
     assert keys == {"alerts:reconciliation:anomalies": SIX_HOURS}
 
 
-def test_no_anomalies_post_nothing(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_no_anomalies_post_nothing(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     task, rows = _reconciliationTask(monkeypatch, summary={"totalAnomalies": 0})
 
     task._generateAnomalyReport()
@@ -125,8 +125,8 @@ def test_no_anomalies_post_nothing(monkeypatch, alerts):
     assert posts == [] and rows == []
 
 
-def test_failed_anomaly_report_posts(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_failed_anomaly_report_posts(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     task, _ = _reconciliationTask(monkeypatch, error=ValueError("bad row"))
 
     result = task._generateAnomalyReport()
@@ -136,8 +136,8 @@ def test_failed_anomaly_report_posts(monkeypatch, alerts):
     assert "anomaly report failed (ValueError)" in posts[0][1]["text"]
 
 
-def test_no_webhook_posts_nothing_from_tasks(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_no_webhook_posts_nothing_from_tasks(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     monkeypatch.delenv("SLACK_ALERT_WEBHOOK_URL")
     _metricsService(monkeypatch, [HIGH])
     task, _ = _reconciliationTask(monkeypatch, summary={"totalAnomalies": 3})

@@ -3,13 +3,12 @@
 import asyncio
 
 import pytest
-import redis
 from google.genai.errors import ClientError
 
 import utils.slackAlert as slackAlert
 from utils.llm import getGenaiLlm
 
-WEBHOOK = "https://hooks.slack.test/services/T0/B0/x"
+WEBHOOK = "https://hooks.slack.test/services/T0/B0/x"  # the slackAlerts fixture in conftest.py sets this
 
 
 def _clientError(code, status, message):
@@ -24,38 +23,6 @@ DEPLETED_402 = _clientError(402, "RESOURCE_EXHAUSTED", "Your prepayment credits 
 RATE_LIMITED = _clientError(429, "RESOURCE_EXHAUSTED", "Resource has been exhausted (e.g. check quota).")
 
 
-class _FakeRedis:
-    def __init__(self, keys, broken=False):
-        self.keys, self.broken = keys, broken
-
-    def set(self, key, value, nx=False, ex=None):
-        if self.broken:
-            raise redis.ConnectionError("down")
-        if nx and key in self.keys:
-            return None
-        self.keys[key] = ex
-        return True
-
-    def close(self):
-        pass
-
-
-@pytest.fixture
-def alerts(monkeypatch):
-    posts, keys = [], {}
-    state = {"brokenRedis": False}
-
-    def fakePost(url, json, timeout):
-        posts.append((url, json))
-        return type("Response", (), {"status_code": 200, "text": "ok"})()
-
-    monkeypatch.setenv("SLACK_ALERT_WEBHOOK_URL", WEBHOOK)
-    monkeypatch.setattr(slackAlert.httpx, "post", fakePost)
-    monkeypatch.setattr(slackAlert, "_redisClient", lambda: _FakeRedis(keys, state["brokenRedis"]))
-    monkeypatch.setattr(slackAlert, "_lastLocalAlert", {})
-    return posts, keys, state
-
-
 def _failingModel(monkeypatch, error, name):
     llm = getGenaiLlm(f"gemini-alert-test-{name}")
 
@@ -67,8 +34,8 @@ def _failingModel(monkeypatch, error, name):
 
 
 @pytest.mark.parametrize("error", [DEPLETED_429, DEPLETED_402], ids=["429", "402"])
-def test_depleted_credits_post_one_alert(monkeypatch, alerts, error):
-    posts, keys, _ = alerts
+def test_depleted_credits_post_one_alert(monkeypatch, slackAlerts, error):
+    posts, keys, _ = slackAlerts
     llm = _failingModel(monkeypatch, error, f"depleted-{error.code}")
 
     with pytest.raises(Exception, match="prepayment credits are depleted"):
@@ -81,8 +48,8 @@ def test_depleted_credits_post_one_alert(monkeypatch, alerts, error):
     assert keys == {"alerts:geminiCreditsDepleted": 3600}
 
 
-def test_second_failure_within_the_hour_posts_nothing(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_second_failure_within_the_hour_posts_nothing(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     llm = _failingModel(monkeypatch, DEPLETED_429, "repeat")
 
     for _ in range(3):
@@ -92,8 +59,8 @@ def test_second_failure_within_the_hour_posts_nothing(monkeypatch, alerts):
     assert len(posts) == 1
 
 
-def test_async_calls_alert_too(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_async_calls_alert_too(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     llm = getGenaiLlm("gemini-alert-test-async")
 
     async def generate(**kwargs):
@@ -107,8 +74,8 @@ def test_async_calls_alert_too(monkeypatch, alerts):
     assert len(posts) == 1
 
 
-def test_other_failures_post_nothing(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_other_failures_post_nothing(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     llm = _failingModel(monkeypatch, RATE_LIMITED, "ratelimit")
 
     with pytest.raises(Exception):
@@ -117,8 +84,8 @@ def test_other_failures_post_nothing(monkeypatch, alerts):
     assert posts == []
 
 
-def test_no_webhook_posts_nothing(monkeypatch, alerts):
-    posts, _, _ = alerts
+def test_no_webhook_posts_nothing(monkeypatch, slackAlerts):
+    posts, _, _ = slackAlerts
     monkeypatch.delenv("SLACK_ALERT_WEBHOOK_URL")
     llm = _failingModel(monkeypatch, DEPLETED_429, "nowebhook")
 
@@ -128,8 +95,8 @@ def test_no_webhook_posts_nothing(monkeypatch, alerts):
     assert posts == []
 
 
-def test_redis_down_still_alerts_once_per_process(monkeypatch, alerts):
-    posts, _, state = alerts
+def test_redis_down_still_alerts_once_per_process(monkeypatch, slackAlerts):
+    posts, _, state = slackAlerts
     state["brokenRedis"] = True
     llm = _failingModel(monkeypatch, DEPLETED_429, "redisdown")
 
@@ -140,11 +107,11 @@ def test_redis_down_still_alerts_once_per_process(monkeypatch, alerts):
     assert len(posts) == 1
 
 
-def test_a_failing_webhook_keeps_the_original_error(monkeypatch, alerts):
-    def brokenPost(url, json, timeout):
-        raise slackAlert.httpx.ConnectError("no route")
+def test_a_failing_webhook_keeps_the_original_error(monkeypatch, slackAlerts):
+    def brokenPost(url, text):
+        raise OSError("no route")
 
-    monkeypatch.setattr(slackAlert.httpx, "post", brokenPost)
+    monkeypatch.setattr(slackAlert, "_post", brokenPost)
     llm = _failingModel(monkeypatch, DEPLETED_429, "brokenwebhook")
 
     with pytest.raises(Exception, match="prepayment credits are depleted"):
