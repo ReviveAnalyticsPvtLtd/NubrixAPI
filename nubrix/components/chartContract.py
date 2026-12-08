@@ -13,6 +13,8 @@ __all__ = ["contractErrors"]
 import math
 import re
 
+from nubrix.components.chartRequest import STACKABLE_TYPES
+
 CATEGORY_AXIS_TYPES = ("bar", "line", "area", "histogram")
 SINGLE_DATASET_TYPES = ("pie", "doughnut", "polarArea")
 POINT_KEYS = {"scatter": ("x", "y"), "bubble": ("x", "y", "r")}
@@ -226,4 +228,6 @@ def contractErrors(chart: dict) -> list[str]:
         _checkGeoMap(chart, errors)
     else:
         errors.append(f"unknown chartType '{chartType}'")
+    if "stacked" in chart and (chart["stacked"] is not True or chartType not in STACKABLE_TYPES):
+        errors.append("stacked must be true, and only on a bar, line or area chart")
     return errors

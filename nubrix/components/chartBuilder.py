@@ -443,6 +443,13 @@ def buildChart(request: ChartRequest, table: pa.Table, truncated: bool = False, 
     Raises:
         ChartBuildError: The result cannot be drawn; the message names the fix.
     """
+    chart = _build(request, table, truncated, lenient)
+    if request.stacked:
+        chart["stacked"] = True
+    return chart
+
+
+def _build(request: ChartRequest, table: pa.Table, truncated: bool, lenient: bool) -> dict:
     chartType = request.chartType
     for name in [*requiredColumns(request), *(request.encoding.columns or [])]:
         _checkColumn(table, name)

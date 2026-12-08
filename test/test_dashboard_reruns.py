@@ -1019,3 +1019,16 @@ def test_aCaseCollidingNameResolvesTheSameUnderEveryHashSeed(seed):
         "metadata": [["sales"], ["sales"], ["orders"]],
         "listing": ["refused", "refused", ["orders"]],
     }
+
+
+def test_refreshOfAStackedChartRequestWidgetSavesItStacked(monkeypatch):
+    service, _, _ = _setup(
+        monkeypatch, [_widget("S", _request(), "bar")],
+        render=lambda *a, **k: {"chartType": "bar", "title": "t", "data": "new", "stacked": True},
+    )
+
+    page = service.getData(GetData(projectId="p1", page="pg", refresh=True))
+
+    saved = _uploaded(service)["pg"]["widgets"][0]
+    assert saved["stacked"] is True and saved["data"] == "new"
+    assert page["widgets"][0] == saved

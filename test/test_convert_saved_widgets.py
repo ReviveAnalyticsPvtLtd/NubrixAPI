@@ -2281,6 +2281,8 @@ POINT_B = {"id": "1", "lat": 3.5, "long": 4.5, "label": "B"}
     ({**SAVED, "label": None}, SAVED, None),
     ({**SAVED, "map": None, "columns": None}, SAVED, None),
     (SAVED, {**SAVED, "label": "x"}, "label"),
+    (SAVED, {**SAVED, "stacked": True}, "stacked"),
+    ({**SAVED, "stacked": True}, {**SAVED, "stacked": True}, None),
     (SAVED, {**SAVED, "colors": ["red"]}, None),
     ({**SAVED, "data": {**SAVED["data"], "datasets": [{"label": "Total Revenue", "data": [10.5, 20], "backgroundColor": "red"}]}},
      SAVED, "data.datasets[0]"),

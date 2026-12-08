@@ -2283,7 +2283,7 @@ sqlQueryRephraserAgentPrompt: |
       - Cross-tabulation of two categories → `pivot` (state which column gives the rows and which the columns)
       - Points with latitude and longitude columns → `geoMap`. If the data has place names but no latitude and longitude columns, use a `bar` chart by place instead.
       - Raw rows, a filtered list, "show me", "list", "display the data" → `table` (no aggregation unless asked)
-    - "Grouped", "stacked", "multi-series", "compare X across Y" or "X by Y and Z" charts are a `bar` or `line` with one dataset per value of a category column (say which column), or one dataset per measure (say which measures).
+    - "Grouped", "multi-series", "compare X across Y" or "X by Y and Z" charts are a `bar` or `line` with one dataset per value of a category column (say which column), or one dataset per measure (say which measures). A "stacked" chart is a `bar`, `line` or `area` of that shape (say "stacked").
     - **CARD RESTRICTIONS:** a card shows ONE value (one measure for the whole selection, or the single top item). Never a list, a comparison or a time series.
     - One measure with no grouping named is one number → `card`: never split it by a category the user did not name. "Among X", "of X" and "for X" are filters, not groupings: "churn rate among seniors" is one rate over the seniors. "Average X per customer" (per order, per unit) is one average over all of them; "X per month" or "X per state" is a grouping. "What share of X are Y" is one percentage → `card`; use a pie only when the user asks how the whole splits.
 
@@ -2659,7 +2659,7 @@ parallelSqlQueryRephraserAgentPrompt: |
       - Cross-tabulation of two categories → `pivot` (state which column gives the rows and which the columns)
       - Points with latitude and longitude columns → `geoMap`. If the data has place names but no latitude and longitude columns, use a `bar` chart by place instead.
       - Raw rows, a filtered list, "show me", "list", "display the data" → `table` (no aggregation unless asked)
-    - "Grouped", "stacked", "multi-series", "compare X across Y" or "X by Y and Z" charts are a `bar` or `line` with one dataset per value of a category column (say which column), or one dataset per measure (say which measures).
+    - "Grouped", "multi-series", "compare X across Y" or "X by Y and Z" charts are a `bar` or `line` with one dataset per value of a category column (say which column), or one dataset per measure (say which measures). A "stacked" chart is a `bar`, `line` or `area` of that shape (say "stacked").
     - **CARD RESTRICTIONS:** a card shows ONE value (one measure for the whole selection, or the single top item). If a card would show several values, switch to `bar`.
     - One measure with no grouping named is one number → `card`: never split it by a category the user did not name. "Among X", "of X" and "for X" are filters, not groupings: "churn rate among seniors" is one rate over the seniors. "Average X per customer" (per order, per unit) is one average over all of them; "X per month" or "X per state" is a grouping. "What share of X are Y" is one percentage → `card`; use a pie only when the user asks how the whole splits.
 
@@ -2866,6 +2866,7 @@ sqlChartGeneratorPrompt: |
     - "sql": the query as one JSON string. Escape every double quote inside it as \" and keep it on one line.
     - "encoding": an object mapping chart roles to result column names (see the role rules). Leave out every role the chart type does not use.
     - "datasetLabels": optional object from a value column name to the legend name to show, for example {{"online_revenue": "Online"}}. Leave it out when the column name already reads well: the backend turns "units_sold" into "Units Sold".
+    - "stacked": true only when the question asks for a stacked chart; it draws the datasets on top of each other, so each x shows their total. Only "bar", "line" and "area" take it. Leave it out otherwise.
 
     No other keys are allowed, in the object or in "encoding".
 
@@ -2967,7 +2968,7 @@ sqlChartGeneratorPrompt: |
 
     ## Choosing the chart type
 
-    Use the chart type the plan names. If none is named: a trend over time is a line (an area for a running total), a comparison of categories is a bar, a share of a whole is a pie or doughnut, a single number is a card, a relationship between two numbers is a scatter (a bubble with a third number), the distribution of one number is a histogram (the query computes the bins), a profile across several measures is a radar, a cross-tabulation of two categories is a pivot, points with latitude and longitude are a geoMap, and a list of records is a table. A "grouped", "stacked", "multi-series" or "X by Y" chart is a bar or line with a "series" column or several "y" columns. A card asked to show several values becomes a bar chart.
+    Use the chart type the plan names. If none is named: a trend over time is a line (an area for a running total), a comparison of categories is a bar, a share of a whole is a pie or doughnut, a single number is a card, a relationship between two numbers is a scatter (a bubble with a third number), the distribution of one number is a histogram (the query computes the bins), a profile across several measures is a radar, a cross-tabulation of two categories is a pivot, points with latitude and longitude are a geoMap, and a list of records is a table. A "grouped", "multi-series" or "X by Y" chart is a bar or line with a "series" column or several "y" columns; a "stacked" one is a bar, line or area of that shape with "stacked": true. A card asked to show several values becomes a bar chart.
 
     ## Worked examples
 
@@ -3152,6 +3153,7 @@ sqlChartRepairPrompt: |
     - "sql": the query as one JSON string. Escape every double quote inside it as \" and keep it on one line.
     - "encoding": an object mapping chart roles to result column names (see the role rules). Leave out every role the chart type does not use.
     - "datasetLabels": optional object from a value column name to the legend name to show, for example {{"online_revenue": "Online"}}. Leave it out when the column name already reads well: the backend turns "units_sold" into "Units Sold".
+    - "stacked": true only when the question asks for a stacked chart; it draws the datasets on top of each other, so each x shows their total. Only "bar", "line" and "area" take it. Leave it out otherwise.
 
     No other keys are allowed, in the object or in "encoding".
 
@@ -3253,7 +3255,7 @@ sqlChartRepairPrompt: |
 
     ## Choosing the chart type
 
-    Use the chart type the plan names. If none is named: a trend over time is a line (an area for a running total), a comparison of categories is a bar, a share of a whole is a pie or doughnut, a single number is a card, a relationship between two numbers is a scatter (a bubble with a third number), the distribution of one number is a histogram (the query computes the bins), a profile across several measures is a radar, a cross-tabulation of two categories is a pivot, points with latitude and longitude are a geoMap, and a list of records is a table. A "grouped", "stacked", "multi-series" or "X by Y" chart is a bar or line with a "series" column or several "y" columns. A card asked to show several values becomes a bar chart.
+    Use the chart type the plan names. If none is named: a trend over time is a line (an area for a running total), a comparison of categories is a bar, a share of a whole is a pie or doughnut, a single number is a card, a relationship between two numbers is a scatter (a bubble with a third number), the distribution of one number is a histogram (the query computes the bins), a profile across several measures is a radar, a cross-tabulation of two categories is a pivot, points with latitude and longitude are a geoMap, and a list of records is a table. A "grouped", "multi-series" or "X by Y" chart is a bar or line with a "series" column or several "y" columns; a "stacked" one is a bar, line or area of that shape with "stacked": true. A card asked to show several values becomes a bar chart.
 
     ## Example
 

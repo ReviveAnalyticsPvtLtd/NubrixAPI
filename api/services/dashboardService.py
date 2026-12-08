@@ -44,7 +44,7 @@ import io
 import re
 from math import isfinite
 
-_CHART_KEYS = ("chartType", "title", "xLabels", "yLabels", "label", "data", "map", "columns")
+_CHART_KEYS = ("chartType", "title", "xLabels", "yLabels", "label", "data", "map", "columns", "stacked")
 FAILED_CODE_PREFIX = "# Failed to generate code"
 # Exactly the text JavaScript's `String(number)` gives for a finite number: no leading zeros, no trailing fraction
 # zeros, an exponent only as `d[.ddd]e+N` / `e-N`, and never "-0". Only a card exported as such text is run at export
@@ -499,6 +499,8 @@ class DashboardService:
                 "layout": details.layout,
                 "generatedCode": details.generatedCode
             }
+            if details.stacked:
+                newWidget["stacked"] = True
             with dashboardConfigLock(details.projectId):
                 dashboardConfig = readJson(details.projectId, "dashboardConfig.json")
                 pageDict = dashboardConfig.get(details.page)
