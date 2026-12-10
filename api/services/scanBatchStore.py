@@ -1,0 +1,125 @@
+"""
+scanBatchStore.py
+
+Every Supabase call of a photo-to-data batch: the scan_batches and scan_batch_pages tables, their SQL functions
+(supabase/migrations/*_create_scan_batches.sql) and the private ScanPages bucket. Services and tasks use this one
+class, so their tests can swap in a fake.
+
+Page photos live at ScanPages/{projectId}/{batchId}-{index}-{uploadId}.jpg: one listing of a project's folder finds
+every page, and a name search on the batch id finds one batch's pages.
+"""
+
+__all__ = ["BUCKET", "ScanBatchStore", "scanBatchStore"]
+
+from datetime import datetime, timezone
+
+from api.commons import client as sharedClient
+
+BUCKET = "ScanPages"
+_PAGE = 1000
+_BATCH_COLUMNS = "batch_id, project_id, user_id, state, fail_reason, draft, attempts, last_progress_at, created_at, updated_at"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class ScanBatchStore:
+    def __init__(self, client=None):
+        self.client = client if client is not None else sharedClient
+
+    # batches
+    def create(self, projectId: str, userId: str) -> str:
+        rows = self.client.table("scan_batches").insert({"project_id": projectId, "user_id": userId}).execute().data
+        return str(rows[0]["batch_id"])
+
+    def get(self, batchId: str) -> dict | None:
+        rows = self.client.table("scan_batches").select(_BATCH_COLUMNS).eq("batch_id", batchId).limit(1).execute().data
+        return rows[0] if rows else None
+
+    def status(self, batchId: str) -> dict | None:
+        rows = self.client.rpc("scan_status", {"p_batch": batchId}).execute().data
+        return rows[0] if rows else None
+
+    def openBatches(self, projectId: str, userId: str) -> list[dict]:
+        return self.client.rpc("scan_open_batches", {"p_project": projectId, "p_user": userId}).execute().data or []
+
+    def start(self, batchId: str, dailyLimit: int) -> str:
+        return self.client.rpc("scan_start", {"p_batch": batchId, "p_daily_limit": dailyLimit}).execute().data
+
+    def move(self, batchId: str, fromStates: tuple[str, ...], values: dict) -> bool:
+        """Change the batch only while it is in one of `fromStates`; True when this call changed it."""
+        rows = (self.client.table("scan_batches").update({**values, "updated_at": _now()})
+                .eq("batch_id", batchId).in_("state", list(fromStates)).execute().data)
+        return bool(rows)
+
+    def touch(self, batchId: str) -> None:
+        now = _now()
+        self.client.table("scan_batches").update({"last_progress_at": now, "updated_at": now}).eq("batch_id", batchId).execute()
+
+    def delete(self, batchId: str) -> None:
+        self.client.table("scan_batches").delete().eq("batch_id", batchId).execute()
+
+    def inFlightBefore(self, states: tuple[str, ...], cutoff: str) -> list[dict]:
+        return (self.client.table("scan_batches").select("batch_id, state, attempts")
+                .in_("state", list(states)).lt("last_progress_at", cutoff).execute().data or [])
+
+    def createdBefore(self, cutoff: str) -> list[dict]:
+        return (self.client.table("scan_batches").select("batch_id, project_id, state")
+                .lt("created_at", cutoff).neq("state", "confirming").execute().data or [])
+
+    def deleteProject(self, projectId: str) -> None:
+        self.client.table("scan_batches").delete().eq("project_id", projectId).execute()
+
+    # pages
+    def putPage(self, batchId: str, index: int, path: str) -> tuple[str, str | None]:
+        rows = self.client.rpc("scan_put_page", {"p_batch": batchId, "p_index": index, "p_path": path}).execute().data
+        return rows[0]["outcome"], rows[0]["replaced_path"]
+
+    def pages(self, batchId: str) -> list[dict]:
+        return (self.client.table("scan_batch_pages").select("page_index, storage_path, processed, unread, page_result")
+                .eq("batch_id", batchId).order("page_index").execute().data or [])
+
+    def savePage(self, batchId: str, index: int, result: dict | None, unread: bool) -> None:
+        (self.client.table("scan_batch_pages").update({"page_result": result, "processed": True, "unread": unread})
+         .eq("batch_id", batchId).eq("page_index", index).execute())
+
+    # photos
+    def uploadPhoto(self, path: str, data: bytes) -> None:
+        self.client.storage.from_(BUCKET).upload(path=path, file=data, file_options={"content-type": "image/jpeg"})
+
+    def downloadPhoto(self, path: str) -> bytes:
+        return self.client.storage.from_(BUCKET).download(path)
+
+    def removePhotos(self, paths: list[str]) -> None:
+        for start in range(0, len(paths), _PAGE):
+            self.client.storage.from_(BUCKET).remove(paths[start:start + _PAGE])
+
+    def _list(self, projectId: str, search: str | None = None) -> list[str]:
+        bucket = self.client.storage.from_(BUCKET)
+        names: list[str] = []
+        while True:
+            options = {"limit": _PAGE, "offset": len(names), "sortBy": {"column": "name", "order": "asc"}}
+            if search:
+                options["search"] = search
+            page = bucket.list(path=projectId, options=options)
+            names.extend(entry.get("name") for entry in page)
+            if len(page) < _PAGE:
+                return [f"{projectId}/{name}" for name in names if name]
+
+    def batchPhotos(self, projectId: str, batchId: str) -> list[str]:
+        return [p for p in self._list(projectId, batchId) if p.split("/", 1)[1].startswith(f"{batchId}-")]
+
+    def projectPhotos(self, projectId: str) -> list[str]:
+        return self._list(projectId)
+
+    def removeBatchPhotos(self, projectId: str, batchId: str) -> None:
+        self.removePhotos(self.batchPhotos(projectId, batchId))
+
+    def removeProject(self, projectId: str) -> None:
+        """Every scan row and photo of a project, for project delete and account erasure."""
+        self.deleteProject(projectId)
+        self.removePhotos(self.projectPhotos(projectId))
+
+
+scanBatchStore = ScanBatchStore()
