@@ -32,21 +32,24 @@ def _cell(value) -> str:
     return "" if value is None else str(value).strip()
 
 
-def pageRows(rawRows, width: int) -> tuple[list[list[str]], list[list[int]]]:
-    """A page's rows as text, `width` cells each, plus the [row, col] cells the reshaping made doubtful.
+def pageRows(rawRows, width: int, modelMarks=()) -> tuple[list[list[str]], list[list[int]]]:
+    """A page's rows as text, `width` cells each, plus its doubtful [row, col] cells, sorted and unique.
 
     A row with too many cells keeps the extra text in its last cell, and the whole row is doubtful.
-    A short row is padded, and the padding is doubtful. Rows with no text are left out.
+    A short row is padded, and the padding is doubtful. Rows with no text are left out, so the model's
+    `modelMarks`, which count the rows it sent, are moved onto the rows kept.
     """
     rows: list[list[str]] = []
     doubtful: list[list[int]] = []
-    for raw in rawRows or []:
+    keptAs: dict[int, int] = {}
+    for rawIndex, raw in enumerate(rawRows or []):
         if not isinstance(raw, list):
             continue
         row = [_cell(v) for v in raw]
         if not any(row):
             continue
         r = len(rows)
+        keptAs[rawIndex] = r
         if len(row) > width:
             row = row[:width - 1] + [" ".join(v for v in row[width - 1:] if v)]
             doubtful.extend([r, c] for c in range(width))
@@ -54,7 +57,8 @@ def pageRows(rawRows, width: int) -> tuple[list[list[str]], list[list[int]]]:
             doubtful.extend([r, c] for c in range(len(row), width))
             row = row + [""] * (width - len(row))
         rows.append(row)
-    return rows, doubtful
+    doubtful.extend([keptAs[r], c] for r, c in modelMarks if r in keptAs and 0 <= c < width)
+    return rows, sorted(map(list, {tuple(d) for d in doubtful}))
 
 
 @dataclass
@@ -104,7 +108,7 @@ class ConfirmRefused(ValueError):
 
 
 def validateConfirm(body) -> tuple[str, list[str], list[list[str]]]:
-    """The confirm payload as (tableName, columns, rows), or ConfirmRefused. Values are kept exactly as sent."""
+    """The confirm payload as (tableName, columns, rows), or ConfirmRefused. Cells and column names are kept as sent; the table name is trimmed."""
     if not isinstance(body, dict):
         raise ConfirmRefused("The table could not be saved because the request was not valid.")
     tableName, columns, rows = body.get("tableName"), body.get("columns"), body.get("rows")

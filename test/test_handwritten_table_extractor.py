@@ -99,3 +99,27 @@ def test_the_prompt_and_settings_exist():
     extractor = HandwrittenTableExtractor(llmFactory=FakeLlm([]).factory)
     assert "register" in extractor.prompt
     assert module.scanSettings()["dailyPageLimit"] == 600
+
+
+def test_a_first_page_without_headings_is_unreadable_so_its_rows_show_as_a_gap():
+    llm = FakeLlm([json.dumps({"headers": [], "rows": [["1/11", "250"]]}), json.dumps({"rows": [["1/11", "250"]]})])
+    with pytest.raises(PageUnreadable):
+        read(llm)
+
+
+def test_a_refused_key_stops_the_batch_at_once_and_is_logged_without_the_key(monkeypatch):
+    logged = []
+    monkeypatch.setattr(module.logger, "error", logged.append)
+    llm = FakeLlm([PermissionError("403 API key not valid: https://g/v1?key=AIzaSECRET&x=1")])
+    with pytest.raises(ReadingServiceDown):
+        read(llm)
+    assert len(llm.tokens) == 1
+    assert logged and "403" in logged[0] and "AIzaSECRET" not in logged[0]
+
+
+def test_an_unreadable_page_logs_why(monkeypatch):
+    logged = []
+    monkeypatch.setattr(module.logger, "error", logged.append)
+    with pytest.raises(PageUnreadable):
+        read(FakeLlm([ValueError("image could not be processed")]))
+    assert "image could not be processed" in logged[0]

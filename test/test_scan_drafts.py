@@ -128,3 +128,14 @@ def test_an_unedited_placeholder_row_is_dropped_and_an_edited_one_kept():
         ["x", "1"],
     ])
     assert cells(frame, "A") == [placeholderText(5), "x"]
+
+
+def test_the_models_doubtful_cells_follow_their_rows_past_dropped_blank_rows():
+    rows, doubtful = pageRows([["a", "1"], ["", ""], ["b", "2"]], 2, [[2, 1], [1, 0], [-1, 0], [0, 5]])
+    assert rows == [["a", "1"], ["b", "2"]]
+    assert doubtful == [[1, 1]]
+
+
+def test_doubtful_cells_are_listed_once_in_order():
+    _, doubtful = pageRows([["a"]], 2, [[0, 1], [0, 0]])
+    assert doubtful == [[0, 0], [0, 1]]

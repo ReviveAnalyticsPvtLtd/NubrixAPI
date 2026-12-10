@@ -3,8 +3,8 @@ handwrittenTableExtractor.py
 
 Reads one photographed page of a handwritten register with a Gemini vision model.
 
-The first page is read in header mode: its column headings and rows. Every later page is read against those
-columns, because continuation pages of a register rarely repeat the heading row. Unlike PdfTableExtractor,
+Pages are read in header mode (headings and rows) until one gives a heading row, up to three tries; every later
+page is read against those columns, because continuation pages of a register rarely repeat the heading row. Unlike PdfTableExtractor,
 a reply that cannot be parsed is never taken for an empty page: it is read again with twice the token limit,
 and then reported as PageUnreadable, so the draft can show the gap.
 
@@ -15,6 +15,7 @@ __all__ = ["HandwrittenTableExtractor", "PageUnreadable", "ReadingServiceDown", 
 
 import asyncio
 import json
+import re
 import os
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -24,6 +25,8 @@ from nubrix.utils import getConfig, readYaml
 from utils.llm import getGenaiLlm
 from utils.logger import logger
 
+# the key, project or model is wrong: no page can be read until it is fixed, so the whole batch waits and retries
+_CONFIGURATION = ("401", "403", "api key", "api_key", "permission", "unauthenticated", "billing")
 _TRANSIENT = ("429", "500", "502", "503", "504", "rate", "quota", "unavailable", "deadline", "timeout",
               "timed out", "connection", "overloaded", "resource_exhausted", "internal")
 
@@ -48,13 +51,24 @@ def scanSettings() -> dict:
     }
 
 
+def _isConfiguration(error: Exception) -> bool:
+    text = f"{type(error).__name__} {error}".lower()
+    return any(marker in text for marker in _CONFIGURATION)
+
+
+def _describe(error: Exception) -> str:
+    """Type and a short message for the log; a key passed in a URL is masked."""
+    message = re.sub(r"(?i)(key=)[^&\s'\"]+", r"\1***", str(error))
+    return f"{type(error).__name__}: {message[:300]}"
+
+
 def _isTransient(error: Exception) -> bool:
     text = f"{type(error).__name__} {error}".lower()
     return any(marker in text for marker in _TRANSIENT)
 
 
 def _parse(raw: str, headerMode: bool) -> dict:
-    """The reply as {"headers", "rows", "doubtful"}; raises ValueError for anything else."""
+    """The reply as {"headers", "rows", "doubtful"}; raises ValueError (or TypeError) for anything else."""
     text = raw.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1]
@@ -63,8 +77,9 @@ def _parse(raw: str, headerMode: bool) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
         raise ValueError("reply has no rows list")
     headers = data.get("headers") or []
-    if headerMode and not (isinstance(headers, list) and all(isinstance(h, (str, int, float)) for h in headers)):
-        raise ValueError("reply has no headers list")
+    if headerMode and not (isinstance(headers, list) and headers
+                           and all(isinstance(h, (str, int, float)) for h in headers)):
+        raise ValueError("reply has no headers")
     doubtful = [d for d in data.get("doubtful") or []
                 if isinstance(d, list) and len(d) == 2 and all(isinstance(v, int) for v in d)]
     return {"headers": [str(h).strip() for h in headers] if headerMode else [], "rows": data["rows"], "doubtful": doubtful}
@@ -112,14 +127,19 @@ class HandwrittenTableExtractor:
         raise PageUnreadable("no usable reply after the larger token limit")
 
     async def _invoke(self, llm, messages, config):
-        """Call the model, retrying transient faults; a fault that is not transient means this page is unreadable."""
+        """Call the model. Transient faults are retried; a refused key or model stops the batch (ReadingServiceDown);
+        any other fault means this page is unreadable."""
         for attempt in range(self.settings["maxRetries"] + 1):
             try:
                 return await llm.ainvoke(messages, config=config)
             except Exception as e:
+                if _isConfiguration(e):
+                    logger.error(f"HandwrittenTableExtractor: model refused the request: {_describe(e)}")
+                    raise ReadingServiceDown(type(e).__name__) from e
                 if not _isTransient(e):
+                    logger.error(f"HandwrittenTableExtractor: page could not be read: {_describe(e)}")
                     raise PageUnreadable(type(e).__name__) from e
                 if attempt == self.settings["maxRetries"]:
                     raise ReadingServiceDown(type(e).__name__) from e
-                logger.warning(f"HandwrittenTableExtractor: transient fault ({type(e).__name__}), retrying.")
+                logger.warning(f"HandwrittenTableExtractor: transient fault, retrying: {_describe(e)}")
                 await asyncio.sleep(self.settings["retryDelay"] * (attempt + 1))
