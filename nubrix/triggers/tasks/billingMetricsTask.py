@@ -15,6 +15,10 @@ __all__ = ["BillingMetricsTask"]
 
 
 from utils.logger import logger
+from utils.slackAlert import postSlackAlert
+
+# A HIGH alert that stays true reposts every 6 hours as a reminder.
+SLACK_REPEAT_SECONDS = 6 * 3600
 
 
 class BillingMetricsTask:
@@ -40,6 +44,15 @@ class BillingMetricsTask:
             service = BillingMetricsService()
             metrics = service.collectMetrics()
             alerts = service.evaluateAlerts()
+            # Posted here, not in evaluateAlerts: the admin metrics route calls that on every page view.
+            for alert in alerts:
+                if alert["severity"] == "HIGH":
+                    postSlackAlert(
+                        f"billing:{alert['alertType']}",
+                        f":rotating_light: Billing alert `{alert['alertType']}`: {alert['message']}. "
+                        "Details in billing_events and the Railway logs.",
+                        SLACK_REPEAT_SECONDS,
+                    )
 
             logger.info(
                 f"Billing metrics task completed — "
@@ -52,4 +65,10 @@ class BillingMetricsTask:
             }
         except Exception as e:
             logger.error(f"Billing metrics task failed: {e}")
+            postSlackAlert(
+                "billing:metricsTaskFailed",
+                f":warning: The billing metrics task failed ({type(e).__name__}), so billing alerts are not "
+                "being checked. Details in the Railway logs.",
+                SLACK_REPEAT_SECONDS,
+            )
             return {"error": str(e), "alertsTriggered": 0}

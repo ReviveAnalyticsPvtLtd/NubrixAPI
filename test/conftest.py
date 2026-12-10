@@ -10,6 +10,7 @@ _APP_SETTINGS = {
     "CREDIT_USAGE_SPOOL_DIR", "DASHBOARD_BASE_URL", "DOMAIN_FILE_URL", "FILE_URL",
     "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "LOGTAIL_HOST",
     "NOTIFICATION_DISPATCH_ENABLED", "NOTIFICATION_RECONCILIATION_ENABLED", "PRICING_PROXY_SECRET",
+    "SLACK_ALERT_WEBHOOK_URL",
     "SUBSCRIPTION_EDITABLE_CHECKOUT_ENABLED", "SUBSCRIPTION_MODEL_PHASE", "SUPABASE_ANON_KEY",
     "SUPABASE_KEY_OLD", "TRIAL_EXPIRY_EMAIL_MODE", "USER_ERASURE_HMAC_SECRET", "WEB_WORKERS",
 }
@@ -152,3 +153,45 @@ def _dashboardLocksInProcess():
     dashboardLock._client = _ThreadLocks()
     yield
     dashboardLock._client = saved
+
+
+SLACK_TEST_WEBHOOK = "https://hooks.slack.test/services/T0/B0/x"
+
+
+class _FakeAlertRedis:
+    def __init__(self, keys, state):
+        self.keys, self.state = keys, state
+
+    def set(self, key, value, nx=False, ex=None):
+        if self.state["brokenRedis"]:
+            import redis
+            raise redis.ConnectionError("down")
+        if nx and key in self.keys:
+            return None
+        self.keys[key] = ex
+        return True
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def slackAlerts(monkeypatch):
+    """Records Slack alert posts instead of sending them; Redis keys live in a dict.
+
+    Returns (posts, keys, state): posts are (url, {"text": ...}); set state["statuses"] to a list of
+    HTTP answers to return in turn (default 200), state["brokenRedis"] to make Redis fail.
+    """
+    import utils.slackAlert as slackAlert
+    posts, keys = [], {}
+    state = {"brokenRedis": False, "statuses": []}
+
+    def fakePost(url, text):
+        posts.append((url, {"text": text}))
+        return state["statuses"].pop(0) if state["statuses"] else 200
+
+    monkeypatch.setenv("SLACK_ALERT_WEBHOOK_URL", SLACK_TEST_WEBHOOK)
+    monkeypatch.setattr(slackAlert, "_post", fakePost)
+    monkeypatch.setattr(slackAlert, "_redisClient", lambda: _FakeAlertRedis(keys, state))
+    monkeypatch.setattr(slackAlert, "_localQuietUntil", {})
+    return posts, keys, state

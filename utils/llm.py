@@ -1,6 +1,8 @@
 import os
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from utils.creditsAlert import creditsAlertHandler
+
 # Singleton cache: (model, max_tokens) -> ChatGoogleGenerativeAI.
 # A reporting-workflow build constructs 3 LLM clients (rephraser/codegen/debugger);
 # caching them avoids repeated HTTP-client + credential setup per request.
@@ -49,6 +51,7 @@ def getGenaiLlm(model: str, temperature: float = None, max_tokens: int = None) -
     kwargs = {
         "model": model,
         "api_key": api_key,
+        "callbacks": [creditsAlertHandler],
     }
     if max_tokens is not None:
         kwargs["max_tokens"] = max_tokens
