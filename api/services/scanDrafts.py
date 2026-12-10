@@ -1,0 +1,154 @@
+"""
+scanDrafts.py
+
+Pure logic of a photo-to-data batch: turning read pages into one draft table, and checking and preparing
+the table the user confirms. No storage, no LLM, so every rule here is tested directly.
+"""
+
+__all__ = [
+    "ConfirmRefused", "DraftOutcome", "MAX_ROWS", "MOSTLY_UNREAD",
+    "buildDraft", "confirmFrame", "pageRows", "placeholderText", "validateConfirm",
+]
+
+import re
+from dataclasses import dataclass
+
+import pandas as pd
+
+MAX_ROWS = 5000
+MAX_COLUMNS = 100
+MOSTLY_UNREAD = "We couldn't clearly read most of these pages. Try rescanning them in better light."
+_PLACEHOLDER = "Page {n} could not be read. Rescan it or type its rows in."
+_EMPTY_MARKERS = {"", "—", "–", "-"}
+_NUMBER = re.compile(r"^[-+]?\d[\d,]*(\.\d+)?$")
+
+
+def placeholderText(pageIndex: int) -> str:
+    """The first cell of the row that stands in for an unread page; the user sees pages counted from 1."""
+    return _PLACEHOLDER.format(n=pageIndex + 1)
+
+
+def _cell(value) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def pageRows(rawRows, width: int) -> tuple[list[list[str]], list[list[int]]]:
+    """A page's rows as text, `width` cells each, plus the [row, col] cells the reshaping made doubtful.
+
+    A row with too many cells keeps the extra text in its last cell, and the whole row is doubtful.
+    A short row is padded, and the padding is doubtful. Rows with no text are left out.
+    """
+    rows: list[list[str]] = []
+    doubtful: list[list[int]] = []
+    for raw in rawRows or []:
+        if not isinstance(raw, list):
+            continue
+        row = [_cell(v) for v in raw]
+        if not any(row):
+            continue
+        r = len(rows)
+        if len(row) > width:
+            row = row[:width - 1] + [" ".join(v for v in row[width - 1:] if v)]
+            doubtful.extend([r, c] for c in range(width))
+        elif len(row) < width:
+            doubtful.extend([r, c] for c in range(len(row), width))
+            row = row + [""] * (width - len(row))
+        rows.append(row)
+    return rows, doubtful
+
+
+@dataclass
+class DraftOutcome:
+    state: str                 # "ready" or "failed"
+    draft: dict | None = None  # None with "ready" means nothing usable: the result route answers 422
+    reason: str | None = None  # the user's sentence with "failed"
+
+
+def buildDraft(columns: list[str], pages: list[dict]) -> DraftOutcome:
+    """Merge read pages, in page order, into the draft the user reviews.
+
+    Each page is {"index", "rows", "doubtful", "unread"}, its rows already `len(columns)` wide.
+    An unread page becomes one highlighted placeholder row in its place. More than half the pages unread,
+    or no real row at all, fails the batch.
+    """
+    pages = sorted(pages, key=lambda p: p["index"])
+    unread = sum(1 for p in pages if p.get("unread"))
+    realRows = sum(len(p.get("rows") or []) for p in pages if not p.get("unread"))
+    if not pages or realRows == 0 or unread * 2 > len(pages):
+        return DraftOutcome("failed", reason=MOSTLY_UNREAD)
+    if not columns:
+        return DraftOutcome("ready")
+    width = len(columns)
+    rows, provenance, marks = [], [], []
+    for p in pages:
+        if p.get("unread"):
+            r = len(rows)
+            rows.append([placeholderText(p["index"])] + [""] * (width - 1))
+            provenance.append({"rowIndex": r, "pageIndex": p["index"]})
+            marks.extend({"rowIndex": r, "colIndex": c} for c in range(width))
+            continue
+        start = len(rows)
+        for row in p.get("rows") or []:
+            provenance.append({"rowIndex": len(rows), "pageIndex": p["index"]})
+            rows.append(row)
+        marks.extend({"rowIndex": start + r, "colIndex": c} for r, c in p.get("doubtful") or [])
+    return DraftOutcome("ready", draft={"columns": list(columns), "rows": rows, "provenance": provenance, "lowConfidenceCells": marks})
+
+
+class ConfirmRefused(ValueError):
+    """A confirm payload the server cannot store; `message` is the sentence the user sees."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def validateConfirm(body) -> tuple[str, list[str], list[list[str]]]:
+    """The confirm payload as (tableName, columns, rows), or ConfirmRefused. Values are kept exactly as sent."""
+    if not isinstance(body, dict):
+        raise ConfirmRefused("The table could not be saved because the request was not valid.")
+    tableName, columns, rows = body.get("tableName"), body.get("columns"), body.get("rows")
+    if not isinstance(tableName, str) or not tableName.strip():
+        raise ConfirmRefused("Please give the table a name.")
+    if not isinstance(columns, list) or not columns or len(columns) > MAX_COLUMNS:
+        raise ConfirmRefused(f"The table needs between 1 and {MAX_COLUMNS} columns.")
+    if not all(isinstance(c, str) and c.strip() for c in columns):
+        raise ConfirmRefused("Every column needs a name.")
+    if len({c.strip().lower() for c in columns}) != len(columns):
+        raise ConfirmRefused("Two columns have the same name. Please rename one of them.")
+    if not isinstance(rows, list) or not rows:
+        raise ConfirmRefused("The table has no rows to save.")
+    if len(rows) > MAX_ROWS:
+        raise ConfirmRefused(f"A scanned table can have at most {MAX_ROWS} rows.")
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(columns) or not all(isinstance(v, str) for v in row):
+            raise ConfirmRefused("Some rows do not match the table's columns. Please review the table and try again.")
+    return tableName.strip(), columns, rows
+
+
+def _isUneditedPlaceholder(row: list[str]) -> bool:
+    return bool(re.fullmatch(_PLACEHOLDER.format(n=r"\d+").replace(".", r"\."), row[0])) and not any(row[1:])
+
+
+def _number(value: str) -> float | None:
+    text = value.replace("₹", "").replace(" ", "")
+    return float(text.replace(",", "")) if _NUMBER.match(text) else None
+
+
+def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
+    """The confirmed table before the loaders' usual typing.
+
+    Unedited placeholder rows are dropped. Empty markers ("", "—", "–", "-") become empty. A column whose
+    every remaining value is a number, written with thousands commas or a rupee sign or not, becomes numbers;
+    any other column keeps its text exactly as written.
+    """
+    kept = [row for row in rows if not _isUneditedPlaceholder(row)]
+    data = [[None if v.strip() in _EMPTY_MARKERS else v for v in row] for row in kept]
+    frame = pd.DataFrame(data, columns=columns, dtype=object)
+    for column in columns:
+        present = [v for v in frame[column] if v is not None]
+        numbers = [_number(v) for v in present]
+        if present and all(n is not None for n in numbers):
+            frame[column] = [None if v is None else _number(v) for v in frame[column]]
+            frame[column] = pd.to_numeric(frame[column])
+    return frame

@@ -1,0 +1,130 @@
+"""Draft building from read pages, and the confirm payload's checks and table frame."""
+import math
+
+import pytest
+
+from api.services import scanDrafts
+from api.services.scanDrafts import ConfirmRefused, buildDraft, confirmFrame, pageRows, placeholderText, validateConfirm
+
+
+def test_page_rows_turn_every_cell_into_text():
+    rows, doubtful = pageRows([[1, None, 2.5, " a "]], 4)
+    assert rows == [["1", "", "2.5", "a"]]
+    assert doubtful == []
+
+
+def test_a_long_row_keeps_its_extra_text_in_the_last_column_and_is_marked():
+    rows, doubtful = pageRows([["a", "b", "c", "d"]], 2)
+    assert rows == [["a", "b c d"]]
+    assert doubtful == [[0, 0], [0, 1]]
+
+
+def test_a_short_row_is_padded_and_the_padding_is_marked():
+    rows, doubtful = pageRows([["a"]], 3)
+    assert rows == [["a", "", ""]]
+    assert doubtful == [[0, 1], [0, 2]]
+
+
+def test_empty_rows_and_non_rows_are_left_out():
+    rows, _ = pageRows([["", None], "junk", ["x", ""]], 2)
+    assert rows == [["x", ""]]
+
+
+def page(index, rows=(), doubtful=(), unread=False):
+    return {"index": index, "rows": [list(r) for r in rows], "doubtful": [list(d) for d in doubtful], "unread": unread}
+
+
+def test_the_draft_keeps_page_then_row_order_with_provenance_and_marks():
+    outcome = buildDraft(["A", "B"], [
+        page(2, [["c", "3"]]),
+        page(0, [["a", "1"], ["b", "2"]], doubtful=[[1, 1]]),
+    ])
+    assert outcome.state == "ready"
+    assert outcome.draft == {
+        "columns": ["A", "B"],
+        "rows": [["a", "1"], ["b", "2"], ["c", "3"]],
+        "provenance": [{"rowIndex": 0, "pageIndex": 0}, {"rowIndex": 1, "pageIndex": 0}, {"rowIndex": 2, "pageIndex": 2}],
+        "lowConfidenceCells": [{"rowIndex": 1, "colIndex": 1}],
+    }
+
+
+def test_an_unread_page_becomes_a_highlighted_placeholder_row_in_its_place():
+    outcome = buildDraft(["A", "B"], [page(0, [["a", "1"]]), page(1, unread=True), page(2, [["c", "3"]])])
+    draft = outcome.draft
+    assert draft["rows"][1] == [placeholderText(1), ""]
+    assert placeholderText(1) == "Page 2 could not be read. Rescan it or type its rows in."
+    assert draft["provenance"][1] == {"rowIndex": 1, "pageIndex": 1}
+    assert {"rowIndex": 1, "colIndex": 0} in draft["lowConfidenceCells"]
+    assert {"rowIndex": 1, "colIndex": 1} in draft["lowConfidenceCells"]
+
+
+def test_more_than_half_the_pages_unread_fails_the_batch():
+    outcome = buildDraft(["A"], [page(0, [["a"]]), page(1, unread=True), page(2, unread=True)])
+    assert outcome.state == "failed"
+    assert outcome.reason == scanDrafts.MOSTLY_UNREAD
+
+
+def test_exactly_half_unread_still_gives_a_draft():
+    assert buildDraft(["A"], [page(0, [["a"]]), page(1, unread=True)]).state == "ready"
+
+
+def test_no_real_rows_fails_the_batch():
+    outcome = buildDraft(["A"], [page(0), page(1)])
+    assert (outcome.state, outcome.reason) == ("failed", scanDrafts.MOSTLY_UNREAD)
+
+
+def test_no_columns_gives_ready_with_no_draft():
+    outcome = buildDraft([], [page(0, [["a"]])])
+    assert (outcome.state, outcome.draft) == ("ready", None)
+
+
+BODY = {"tableName": " Ledger Nov ", "columns": ["Date", "Credit"], "rows": [["2026-11-03", "250.00"]]}
+
+
+def test_a_good_payload_is_accepted_as_sent():
+    assert validateConfirm(BODY) == ("Ledger Nov", ["Date", "Credit"], [["2026-11-03", "250.00"]])
+
+
+@pytest.mark.parametrize("change", [
+    {"tableName": "  "}, {"tableName": 5}, {"columns": []}, {"columns": ["A", ""]}, {"columns": ["A", "a "]},
+    {"columns": "A"}, {"rows": []}, {"rows": [["only one"]]}, {"rows": [["a", 1]]}, {"rows": ["ab"]},
+    {"rows": [["a", "b"]] * (scanDrafts.MAX_ROWS + 1)},
+])
+def test_a_bad_payload_is_refused_with_a_sentence(change):
+    with pytest.raises(ConfirmRefused) as refused:
+        validateConfirm({**BODY, **change})
+    assert refused.value.message.endswith(".")
+
+
+def test_a_payload_that_is_not_an_object_is_refused():
+    with pytest.raises(ConfirmRefused):
+        validateConfirm(["not", "an", "object"])
+
+
+def cells(frame, column):
+    return [None if (isinstance(v, float) and math.isnan(v)) else v for v in frame[column].tolist()]
+
+
+def test_dashes_and_blanks_become_empty_and_amounts_become_numbers():
+    frame = confirmFrame(["Item", "Credit", "Debit"], [
+        ["Item 7", "250.00", "—"],
+        ["Item 8", "-", "1,25,000.50"],
+        ["Item 9", "₹ 1,000", ""],
+    ])
+    assert cells(frame, "Item") == ["Item 7", "Item 8", "Item 9"]
+    assert cells(frame, "Credit") == [250.0, None, 1000.0]
+    assert cells(frame, "Debit") == [None, 125000.5, None]
+
+
+def test_a_column_with_any_text_keeps_every_value_as_written():
+    frame = confirmFrame(["Remarks"], [["1,000"], ["carry fwd"]])
+    assert cells(frame, "Remarks") == ["1,000", "carry fwd"]
+
+
+def test_an_unedited_placeholder_row_is_dropped_and_an_edited_one_kept():
+    frame = confirmFrame(["A", "B"], [
+        [placeholderText(4), ""],
+        [placeholderText(5), "typed in"],
+        ["x", "1"],
+    ])
+    assert cells(frame, "A") == [placeholderText(5), "x"]
