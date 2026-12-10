@@ -36,6 +36,7 @@ class _ScanRoute(APIRoute):
 
 
 router = APIRouter(route_class=_ScanRoute)
+UNAVAILABLE = "Something went wrong on our side. Please try again."
 MAX_CONFIRM_BYTES = 2 * 1024 * 1024
 
 
@@ -49,6 +50,9 @@ async def _run(function, *args, status: int = 200):
         return ORJSONResponse(status_code=status, content=await asyncio.to_thread(function, *args))
     except CustomException as e:
         raiseHttpException(e)
+    except Exception as e:
+        # a database or storage outage: flat body like every other scan error; the detail stays in the log
+        raiseHttpException(CustomException(e, statusCode=503, uiMessage=UNAVAILABLE))
 
 
 def _badRequest(message: str):

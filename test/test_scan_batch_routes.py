@@ -365,3 +365,12 @@ def test_confirm_of_an_unknown_batch_is_not_found(env):
 def test_the_open_list_route_is_matched_before_the_batch_routes():
     paths = [route.path for route in scanBatch.router.routes]
     assert paths.index("/open/{projectId}") < paths.index("/{batchId}/result")
+
+
+def test_a_database_outage_answers_a_flat_503(env, monkeypatch):
+    def down(*_):
+        raise RuntimeError("postgrest: relation does not exist")
+    monkeypatch.setattr(env.store, "status", down)
+    response = env.client.get(f"{URL}/{env.store.add()}/status")
+    assert response.status_code == 503
+    assert response.json() == {"status": 503, "message": scanBatch.UNAVAILABLE}

@@ -730,7 +730,7 @@ Progress record of the project's latest import, kept 7 days. `state` is `running
 
 ### 3.10 Photo-to-Data: `/api/latest/loaders/scanBatch/...`
 
-The mobile app photographs a handwritten register (up to 150 pages per batch), the scans worker reads the pages with Gemini vision into a draft table, the user reviews it on the phone and confirms it into a project table. Every route needs an active subscription (`403 FEATURE_BLOCKED` otherwise; the status poll uses the cached plan check) and the caller's ownership of the project. Errors are flat: `{"status", "message", "errorCode"}`; malformed input is `400 BAD_REQUEST`, never a validation `422`. An unknown batch, a batch in someone else's project and a batch removed after 30 days all answer `404 NOT_FOUND`. Batch states: `open` → `queued` → `processing` → `ready` | `failed`, then `confirmed`.
+The mobile app photographs a handwritten register (up to 150 pages per batch), the scans worker reads the pages with Gemini vision into a draft table, the user reviews it on the phone and confirms it into a project table. Every route needs an active subscription (`403 FEATURE_BLOCKED` otherwise; the status poll uses the cached plan check) and the caller's ownership of the project. Errors are flat: `{"status", "message", "errorCode"}`; malformed input is `400 BAD_REQUEST`, never a validation `422`. A database or storage outage is `503` with the same flat body and no `errorCode`. An unknown batch, a batch in someone else's project and a batch removed after 30 days all answer `404 NOT_FOUND`. Batch states: `open` → `queued` → `processing` → `ready` | `failed`, then `confirmed`.
 
 | Route | Does | Success | Errors |
 |---|---|---|---|
