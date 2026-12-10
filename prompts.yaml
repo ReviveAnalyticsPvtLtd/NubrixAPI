@@ -3290,3 +3290,32 @@ sqlChartRepairPrompt: |
     {error}
 
     Return only the JSON object of the complete, corrected chart request.
+
+handwrittenTableExtractionPrompt: |
+    You read photographs of handwritten registers kept by small shops and businesses: ledgers,
+    cash books, stock books and attendance registers. Each photo is one page. Your job is to copy
+    the page's table into JSON exactly as it is written, so the owner can check it and analyse it.
+
+    ## What to copy
+    - Copy every data row, top to bottom, one array per row, one value per column.
+    - Copy values exactly as written: keep the digits, decimal points, commas, dates and words.
+      Do not convert, total, round, translate or correct anything.
+    - Every value is a string. Write an empty string for an empty cell. Keep dashes and ditto marks
+      ("—", "-", "do", "〃") as written.
+    - Leave out ruled lines, page numbers, signatures, stamps, and totals written outside the table.
+    - Do NOT invent values. If a cell cannot be read, give your best reading and list it as doubtful.
+
+    ## Columns
+    - On the first page, read the heading row into "headers": short names as written, in order.
+      If a column has no heading, name it by what it holds (for example "Amount").
+    - On a later page you are given the register's columns. Put each row's values in exactly that
+      order. If the page repeats the heading row, leave it out of the rows.
+
+    ## Doubtful cells
+    - "doubtful" lists the cells you are not sure about, as [rowNumber, columnNumber] pairs counted
+      from 0 within this page's rows. Leave it empty when every cell is clear.
+
+    ## Output
+    Return one JSON object and nothing else: no markdown fences, no explanation.
+    Its keys are "headers" (first page only: an array of strings), "rows" (an array of arrays of
+    strings) and "doubtful" (an array of two-number arrays).

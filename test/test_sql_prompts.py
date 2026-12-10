@@ -50,6 +50,7 @@ OLD_PROMPT_SHA256 = {
     "imageToInsightGeneratorPrompt": "c6e225d12b696c18857f968c5fab2496101ab136cee3c58208e2f33bbaa54dd7",
     "pdfTableExtractionPrompt": "cbcf60f9fd77cb72d4ad3b53c45a7fbbc21da36f4e3686f0655c6cc1712f35ce",
     "pdfTableMergePrompt": "33e351b750bc2b94442278e3f37ffb47219d6549a267b3cc0ab0f7f7cc9d3f4d",
+    "handwrittenTableExtractionPrompt": "48e4654216f56b137f999c33f5a7219d75eb846a6cb73269d5ca5d4fe9036a91",
     "domainAwareKpiMappingAgentPrompt": "653f03ff0f3036e55675ca9113c3b0c0c1196c27c407609c0daefa31cf72932e",
     "dashboardNameGeneratorPrompt": "b1a771f36e133c5c323393175134b42b5294d64f30a36664d55fa1c37f578710",
     "transformationAgentPrompt": "2e5c850fecd73c32d387e0c96261a43a2a9196fcfbad2f0dab33170c97485390",
