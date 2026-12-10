@@ -50,6 +50,7 @@ services:
       MIGRATION_REHEARSAL_TEST_DATABASE_URL: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/migration_rehearsal_test
       WEBSITE_VISIT_TEST_DATABASE_URL: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/website_visit_test
       WEBSITE_VISIT_MIGRATION_TEST_DATABASE_URL: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/website_visit_migration_test
+      SCAN_TEST_DATABASE_URL: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/scan_batch_test
       MANUAL_BILLING_TEST_REDIS_URL: redis://:disposable-ci-only@127.0.0.1:16379/0
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: '16379'

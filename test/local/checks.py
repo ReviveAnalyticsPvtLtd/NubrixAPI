@@ -55,6 +55,7 @@ def integration():
         "WEBSITE_VISIT_TEST_DATABASE_URL": os.environ["WEBSITE_VISIT_MIGRATION_TEST_DATABASE_URL"],
     })
     run_suite("migration-rehearsal", ("test_migration_rehearsal_integration",))
+    run_suite("scan-batches", ("test_scan_batch_migration",))
     run_suite("postgres", POSTGRES, variables=billing_opt_in)
 
 
