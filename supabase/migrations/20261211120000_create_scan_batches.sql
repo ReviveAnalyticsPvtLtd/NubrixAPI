@@ -166,6 +166,13 @@ grant execute on function public.scan_status(uuid) to service_role;
 grant execute on function public.scan_open_batches(text, text) to service_role;
 
 -- Page photos: private, read and written with the service key only.
-insert into storage.buckets (id, name, public)
-    values ('ScanPages', 'ScanPages', false)
-    on conflict (id) do nothing;
+-- Plain Postgres (CI's migration rehearsal) has no storage schema; Supabase always does.
+do $$
+begin
+    if to_regclass('storage.buckets') is not null then
+        insert into storage.buckets (id, name, public)
+            values ('ScanPages', 'ScanPages', false)
+            on conflict (id) do nothing;
+    end if;
+end
+$$;

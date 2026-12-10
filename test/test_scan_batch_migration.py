@@ -158,3 +158,8 @@ def test_a_failed_batch_needs_a_reason(db):
     import psycopg2
     with pytest.raises(psycopg2.errors.CheckViolation):
         newBatch(db, state="failed")
+
+
+@needsDatabase
+def test_the_private_photo_bucket_is_created_where_storage_exists(db):
+    assert one(db, "select public from storage.buckets where id = 'ScanPages'") == (False,)
