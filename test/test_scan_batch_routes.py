@@ -374,3 +374,92 @@ def test_a_database_outage_answers_a_flat_503(env, monkeypatch):
     response = env.client.get(f"{URL}/{env.store.add()}/status")
     assert response.status_code == 503
     assert response.json() == {"status": 503, "message": scanBatch.UNAVAILABLE}
+
+
+# review round: ownership on every batch route
+@pytest.mark.parametrize("method, suffix", [("get", "status"), ("get", "result"), ("post", "process"),
+                                            ("delete", ""), ("post", "confirm")])
+def test_another_users_batch_is_unknown_and_left_alone(env, method, suffix):
+    batchId = env.store.add(projectId="p2", state="ready", draft=DRAFT)
+    env.store.addPage(batchId, 0)
+    url = f"{URL}/{batchId}/{suffix}".rstrip("/")
+    response = getattr(env.client, method)(url, **({"json": BODY} if suffix == "confirm" else {}))
+    refused(response, 404, "NOT_FOUND")
+    assert env.store.batches[batchId]["state"] == "ready" and env.store.photos
+    assert env.written == {}
+
+
+@pytest.mark.parametrize("state", ["confirming", "confirmed"])
+def test_a_saved_batch_shows_as_ready_and_has_no_result(env, state):
+    batchId = env.store.add(state=state)
+    assert env.client.get(f"{URL}/{batchId}/status").json()["state"] == "ready"
+    refused(env.client.get(f"{URL}/{batchId}/result"), 409, "ALREADY_CONFIRMED")
+
+
+def test_a_photo_too_large_to_decode_safely_is_refused(env):
+    batchId = env.store.add()
+    wide = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, serviceModule.MAX_PAGE_SIDE + 1, 8), False).tobytes("jpeg")
+    refused(upload(env, batchId, data=wide), 400, "BAD_REQUEST")
+    assert env.store.photos == {}
+
+
+def test_an_upload_the_database_drops_leaves_no_photo(env, monkeypatch):
+    batchId = env.store.add()
+
+    def down(*_):
+        raise RuntimeError("rpc timeout")
+    monkeypatch.setattr(env.store, "putPage", down)
+    assert upload(env, batchId).status_code == 503
+    assert env.store.photos == {}
+
+
+def test_a_discard_storage_refuses_keeps_the_batch_to_retry(env):
+    batchId = env.store.add()
+    env.store.addPage(batchId, 0)
+    env.store.failRemove = True
+    assert env.client.delete(f"{URL}/{batchId}").status_code == 503
+    assert batchId in env.store.batches and env.store.photos
+    env.store.failRemove = False
+    assert env.client.delete(f"{URL}/{batchId}").json() == {"removed": True}
+    assert batchId not in env.store.batches and env.store.photos == {}
+
+
+def test_discarding_a_read_batch_does_not_give_back_its_pages(env):
+    first = env.store.add()
+    for index in range(3):
+        env.store.addPage(first, index)
+    assert env.client.post(f"{URL}/{first}/process").status_code == 202
+    env.client.delete(f"{URL}/{first}")
+    second = env.store.add()
+    for index in range(3):
+        env.store.addPage(second, index)
+    refused(env.client.post(f"{URL}/{second}/process"), 400, "BAD_REQUEST")
+
+
+def test_confirm_writes_the_reviewed_rows(env, tmp_path):
+    import pandas as pd
+    batchId = env.store.add(state="ready", draft=DRAFT)
+    body = {"tableName": "Ledger", "columns": ["Date", "Credit", "Note"],
+            "rows": [["2026-11-03", "₹1,250.50", "—"], [placeholderText(1), "", ""], ["2026-11-04", "-", "late"]]}
+    assert env.client.post(f"{URL}/{batchId}/confirm", json=body).status_code == 201
+    env.written["Ledger"](str(tmp_path / "t.parquet"))
+    frame = pd.read_parquet(tmp_path / "t.parquet")
+    assert list(frame.columns) == ["Date", "Credit", "Note"] and len(frame) == 2
+    assert frame["Credit"].tolist()[0] == 1250.5 and pd.isna(frame["Credit"].tolist()[1])
+    assert pd.isna(frame["Note"].tolist()[0]) and frame["Note"].tolist()[1] == "late"
+
+
+def test_a_saved_table_is_never_answered_as_an_error(env, monkeypatch):
+    batchId = env.store.add(state="ready", draft=DRAFT)
+    monkeypatch.setattr(serviceModule, "updateProjectModifiedAt", Mock(side_effect=RuntimeError("db blip")))
+    monkeypatch.setattr(serviceModule.time, "sleep", lambda _: None)
+    moves = env.store.move
+
+    def flaky(batch, fromStates, values):
+        if values.get("state") == "confirmed":
+            raise RuntimeError("db blip")
+        return moves(batch, fromStates, values)
+    monkeypatch.setattr(env.store, "move", flaky)
+    response = env.client.post(f"{URL}/{batchId}/confirm", json=BODY)
+    assert (response.status_code, response.json()) == (201, {"tableName": "Ledger_register_Nov_2026"})
+    assert "Ledger_register_Nov_2026" in env.written

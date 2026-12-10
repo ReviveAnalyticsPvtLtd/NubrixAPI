@@ -680,6 +680,7 @@ class UserErasureRepository:
                         (projectIds,),
                     )
                 self._deleteByUser(cursor, "scan_batches", "user_id", userId)
+                self._deleteByUser(cursor, "scan_usage", "user_id", userId)
                 self._deleteByUser(
                     cursor,
                     "admin_trial_adjustments",
@@ -731,6 +732,7 @@ class UserErasureRepository:
             ('payment_slot_controls', 'user_id'),
             ('payment_operations', 'user_id'),
             ("scan_batches", "user_id"),
+            ("scan_usage", "user_id"),
         )
         residuals = {}
         connection = self.connectionFactory()

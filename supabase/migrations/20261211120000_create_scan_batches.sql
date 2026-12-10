@@ -22,10 +22,6 @@ create index if not exists scan_batches_open_by_project
     on public.scan_batches (project_id, updated_at desc)
     where state not in ('confirming', 'confirmed');
 
-create index if not exists scan_batches_by_user_started
-    on public.scan_batches (user_id, processing_started_at)
-    where processing_started_at is not null;
-
 create index if not exists scan_batches_in_flight
     on public.scan_batches (last_progress_at)
     where state in ('queued', 'processing', 'confirming');
@@ -41,10 +37,22 @@ create table if not exists public.scan_batch_pages (
     primary key (batch_id, page_index)
 );
 
+-- Pages each user started reading, kept when a batch is discarded, so the daily limit cannot be reset.
+create table if not exists public.scan_usage (
+    id bigserial primary key,
+    user_id text not null,
+    pages integer not null check (pages > 0),
+    started_at timestamptz not null default now()
+);
+
+create index if not exists scan_usage_by_user_started on public.scan_usage (user_id, started_at);
+
 alter table public.scan_batches enable row level security;
 alter table public.scan_batch_pages enable row level security;
-revoke all on table public.scan_batches, public.scan_batch_pages from anon, authenticated;
-grant select, insert, update, delete on table public.scan_batches, public.scan_batch_pages to service_role;
+alter table public.scan_usage enable row level security;
+revoke all on table public.scan_batches, public.scan_batch_pages, public.scan_usage from anon, authenticated;
+grant select, insert, update, delete on table public.scan_batches, public.scan_batch_pages, public.scan_usage to service_role;
+grant usage on sequence public.scan_usage_id_seq to service_role;
 
 -- Upload: accept a page only while its batch is open. The batch row lock orders it against scan_start.
 create or replace function public.scan_put_page(p_batch uuid, p_index integer, p_path text)
@@ -107,14 +115,15 @@ begin
     if page_total = 0 then
         return 'empty';
     end if;
-    select count(*) into started_today
-        from public.scan_batch_pages p
-        join public.scan_batches b on b.batch_id = p.batch_id
-        where b.user_id = owner_id
-          and b.processing_started_at >= now() - interval '24 hours';
+    -- one user's starts take turns, so two batches started together cannot both slip under the limit
+    perform pg_advisory_xact_lock(hashtext('scan_start:' || owner_id));
+    select coalesce(sum(pages), 0) into started_today
+        from public.scan_usage
+        where user_id = owner_id and started_at >= now() - interval '24 hours';
     if started_today + page_total > p_daily_limit then
         return 'limit';
     end if;
+    insert into public.scan_usage (user_id, pages) values (owner_id, page_total);
     update public.scan_batches
         set state = 'queued', processing_started_at = now(), last_progress_at = now(),
             attempts = attempts + 1, updated_at = now()

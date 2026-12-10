@@ -1,8 +1,8 @@
 """
 scanBatch.py
 
-Photo-to-Data routes, mounted at /loaders/scanBatch (handoff rev 2, §4). Every route needs an active subscription
-and the caller's ownership of the project. Inputs are read raw and checked in the service, so a malformed request
+Photo-to-Data routes, mounted at /loaders/scanBatch (handoff rev 2, §4). Every route but the status poll needs an
+active subscription; the poll takes the cached plan check. Every route checks the caller owns the project. Inputs are read raw and checked in the service, so a malformed request
 gets the contract's 400 BAD_REQUEST rather than FastAPI's 422, which the mobile client reads as an unreadable batch.
 """
 
@@ -51,7 +51,7 @@ async def _run(function, *args, status: int = 200):
     except CustomException as e:
         raiseHttpException(e)
     except Exception as e:
-        # a database or storage outage: flat body like every other scan error; the detail stays in the log
+        # any unexpected error (a database or storage outage, or a bug): flat 503, the detail stays in the log
         raiseHttpException(CustomException(e, statusCode=503, uiMessage=UNAVAILABLE))
 
 

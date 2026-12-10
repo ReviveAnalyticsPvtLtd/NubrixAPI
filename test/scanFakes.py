@@ -13,6 +13,7 @@ class FakeStore:
         self.pagesOf: dict[str, dict[int, dict]] = {}
         self.photos: dict[str, bytes] = {}
         self.failRemove = False
+        self.usage: list[dict] = []
 
     def add(self, projectId="p1", userId="owner-user", state="open", **values) -> str:
         batchId = str(uuid.uuid4())
@@ -62,19 +63,20 @@ class FakeStore:
         if total == 0:
             return "empty"
         since = now() - timedelta(hours=24)
-        today = sum(len(self.pagesOf[b["batch_id"]]) for b in self.batches.values()
-                    if b["user_id"] == row["user_id"] and b["processing_started_at"]
-                    and datetime.fromisoformat(b["processing_started_at"]) >= since)
+        today = sum(u["pages"] for u in self.usage if u["user_id"] == row["user_id"] and u["started_at"] >= since)
         if today + total > dailyLimit:
             return "limit"
-        row.update(state="queued", processing_started_at=now().isoformat(), attempts=row["attempts"] + 1)
+        self.usage.append({"user_id": row["user_id"], "pages": total, "started_at": now()})
+        stamp = now().isoformat()
+        row.update(state="queued", processing_started_at=stamp, last_progress_at=stamp, updated_at=stamp,
+                   attempts=row["attempts"] + 1)
         return "started"
 
     def move(self, batchId, fromStates, values):
         row = self.batches.get(batchId)
         if not row or row["state"] not in fromStates:
             return False
-        row.update(values)
+        row.update(values, updated_at=now().isoformat())
         return True
 
     def touch(self, batchId):
@@ -90,6 +92,9 @@ class FakeStore:
 
     def createdBefore(self, cutoff):
         return [dict(b) for b in self.batches.values() if b["created_at"] < cutoff and b["state"] != "confirming"]
+
+    def pruneUsage(self, cutoff):
+        self.usage = [u for u in self.usage if u["started_at"].isoformat() >= cutoff]
 
     def deleteProject(self, projectId):
         for batchId in [b for b, row in self.batches.items() if row["project_id"] == projectId]:
@@ -107,6 +112,7 @@ class FakeStore:
         previous = self.pagesOf[batchId].get(index)
         self.pagesOf[batchId][index] = {"page_index": index, "storage_path": path, "processed": False,
                                        "unread": False, "page_result": None}
+        row["updated_at"] = now().isoformat()
         return "ok", previous["storage_path"] if previous else None
 
     def pages(self, batchId):
@@ -140,5 +146,5 @@ class FakeStore:
         self.removePhotos(self.batchPhotos(projectId, batchId))
 
     def removeProject(self, projectId):
-        self.deleteProject(projectId)
         self.removePhotos(self.projectPhotos(projectId))
+        self.deleteProject(projectId)

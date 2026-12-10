@@ -137,9 +137,8 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             await asyncio.to_thread(store.touch, batchId)
             return []
         headers = known or read["headers"]
-        rows, marks = pageRows(read["rows"], len(headers)) if headers else ([], [])
-        doubtful = [[r, c] for r, c in read["doubtful"] if r < len(rows) and c < len(headers)]
-        result = {"rows": rows, "doubtful": sorted({tuple(d) for d in doubtful + marks})}
+        rows, doubtful = pageRows(read["rows"], len(headers), read["doubtful"]) if headers else ([], [])
+        result = {"rows": rows, "doubtful": doubtful}
         if not known:
             result["headers"] = headers
         await asyncio.to_thread(store.savePage, batchId, page["page_index"], result, False)
@@ -215,7 +214,12 @@ def watch(app, store=None, now: datetime | None = None) -> dict:
 def maintain(store=None, now: datetime | None = None) -> dict:
     """Remove batches older than 30 days with their photos, confirmed ones included (their table stays)."""
     store = store or _store()
-    cutoff = ((now or _now()) - _KEEP_FOR).isoformat()
+    moment = now or _now()
+    cutoff = (moment - _KEEP_FOR).isoformat()
+    try:
+        store.pruneUsage((moment - timedelta(days=2)).isoformat())
+    except Exception as e:
+        logger.error(f"scan maintenance: old page usage could not be pruned ({type(e).__name__}).")
     removed = 0
     for batch in store.createdBefore(cutoff):
         try:

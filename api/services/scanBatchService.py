@@ -7,6 +7,7 @@ asyncio.to_thread. Every refusal is a CustomException carrying the errorCode the
 
 __all__ = ["ScanBatchService", "scanBatchService", "MAX_PAGE_BYTES"]
 
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -20,6 +21,7 @@ from utils.exceptionHandler import CustomException
 from utils.logger import logger
 
 MAX_PAGE_BYTES = 3 * 1024 * 1024
+MAX_PAGE_SIDE = 4096  # the app sends at most 2000 px; decoding is capped well before memory is at risk
 UNKNOWN_BATCH = "Unknown batch."
 UNKNOWN_PROJECT = "Unknown project."
 ALREADY_CONFIRMED = "This batch is already confirmed."
@@ -32,6 +34,29 @@ _ETA_AFTER_PAGES = 3
 
 def _refuse(status: int, code: str, message: str, detail: str | None = None) -> CustomException:
     return CustomException(ValueError(detail or message), statusCode=status, uiMessage=message, errorCode=code)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _jpegSize(data: bytes) -> tuple[int, int] | None:
+    """(width, height) from a JPEG's frame header, without decoding it; None when it is not a JPEG."""
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    i = 2
+    while i + 9 <= len(data):
+        if data[i] != 0xFF:
+            return None
+        marker = data[i + 1]
+        if marker == 0xFF:
+            i += 1
+            continue
+        length = int.from_bytes(data[i + 2:i + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        i += 2 + length
+    return None
 
 
 def _isUuid(value: str) -> bool:
@@ -105,7 +130,11 @@ class ScanBatchService:
             raise _refuse(409, "UPLOADS_CLOSED", UPLOADS_CLOSED)
         path = f"{row['project_id']}/{batchId}-{pageIndex}-{uuid.uuid4().hex}.jpg"
         self.store.uploadPhoto(path, data)
-        outcome, replaced = self.store.putPage(batchId, pageIndex, path)
+        try:
+            outcome, replaced = self.store.putPage(batchId, pageIndex, path)
+        except Exception:
+            self._removeQuietly([path])
+            raise
         if outcome != "ok":
             self._removeQuietly([path])
             if outcome == "missing":
@@ -118,7 +147,8 @@ class ScanBatchService:
     @staticmethod
     def _isImage(data: bytes) -> bool:
         """A JPEG that decodes: the photo is stored and sent to the model as image/jpeg."""
-        if not data.startswith(b"\xff\xd8\xff"):
+        size = _jpegSize(data)
+        if size is None or not all(0 < side <= MAX_PAGE_SIDE for side in size):
             return False
         try:
             return fitz.Pixmap(data).width > 0
@@ -195,8 +225,9 @@ class ScanBatchService:
             return {"removed": True}
         self._ownProject(row["project_id"], user, UNKNOWN_BATCH)
         if row["state"] not in ("confirming", "confirmed"):
+            # photos first: if storage fails the row stays, the call answers 503, and a retry or maintenance finishes
+            self.store.removeBatchPhotos(row["project_id"], batchId)
             self.store.delete(batchId)
-            self._removeBatchPhotosQuietly(row["project_id"], batchId)
         return {"removed": True}
 
     # §4.8 and §6
@@ -214,7 +245,7 @@ class ScanBatchService:
             raise _refuse(400, "BAD_REQUEST", refused.message)
         row = self._ownBatch(batchId, user)
         projectId = row["project_id"]
-        if not self.store.move(batchId, ("ready",), {"state": "confirming", "last_progress_at": datetime.now(timezone.utc).isoformat()}):
+        if not self.store.move(batchId, ("ready",), {"state": "confirming", "last_progress_at": _now()}):
             raise self._confirmRefusal(batchId)
         try:
             try:
@@ -231,19 +262,34 @@ class ScanBatchService:
         except Exception:
             self.store.move(batchId, ("confirming",), {"state": "ready"})
             raise
-        updateProjectModifiedAt(projectId)
+        # The table is saved: nothing after this point may turn the answer into an error.
+        try:
+            updateProjectModifiedAt(projectId)
+        except Exception as e:
+            logger.error(f"scan: project {projectId} modified time not updated after saving {tableName!r} ({type(e).__name__}).")
         try:
             from api.services.managementService import managementService
             managementService.generateMetadataForTables(projectId=projectId, tableNames=[tableName], userId=user.userId)
         except Exception as e:
             dataLoadService._logMetadataFailure("scan", [tableName], e)
-        self.store.move(batchId, ("confirming",), {"state": "confirmed", "confirmed_table_name": tableName, "draft": None})
+        self._markConfirmed(batchId, projectId, tableName)
         try:
             enqueueKpis(projectId, user.userId)
         except Exception as e:
             logger.error(f"scan: KPI generation for project {projectId} could not be queued ({type(e).__name__}).")
         self._removeBatchPhotosQuietly(projectId, batchId)
         return {"tableName": tableName}
+
+    def _markConfirmed(self, batchId: str, projectId: str, tableName: str) -> None:
+        for attempt in range(3):
+            try:
+                self.store.move(batchId, ("confirming",), {"state": "confirmed", "confirmed_table_name": tableName, "draft": None})
+                return
+            except Exception as e:
+                failure = e
+                time.sleep(0.5 * (attempt + 1))
+        logger.error(f"scan: batch {batchId} saved as {tableName!r} in project {projectId} but not marked confirmed "
+                     f"({type(failure).__name__}); the watchdog will offer the draft again.")
 
     def _confirmRefusal(self, batchId: str) -> CustomException:
         row = self.store.get(batchId)
@@ -256,7 +302,7 @@ class ScanBatchService:
             return _refuse(422, "DEGENERATE_RESULT", DEGENERATE)
         return _refuse(409, "STILL_PROCESSING", STILL_PROCESSING)
 
-    # photos are cleaned up best-effort; the daily maintenance collects what is left
+    # Photo removal that may fail quietly: the batch row still names them, so maintenance removes them after 30 days.
     def _removeQuietly(self, paths: list[str]) -> None:
         try:
             self.store.removePhotos(paths)

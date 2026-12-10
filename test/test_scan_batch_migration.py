@@ -19,7 +19,9 @@ def test_browser_roles_get_no_rights_on_the_tables_or_functions():
     text = sql()
     assert "alter table public.scan_batches enable row level security;" in text
     assert "alter table public.scan_batch_pages enable row level security;" in text
-    assert "revoke all on table public.scan_batches, public.scan_batch_pages from anon, authenticated;" in text
+    assert "alter table public.scan_usage enable row level security;" in text
+    assert ("revoke all on table public.scan_batches, public.scan_batch_pages, public.scan_usage "
+            "from anon, authenticated;") in text
     for signature in ("scan_put_page(uuid, integer, text)", "scan_start(uuid, integer)",
                       "scan_status(uuid)", "scan_open_batches(text, text)"):
         assert f"revoke all on function public.{signature} from public, anon, authenticated;" in text
@@ -57,7 +59,7 @@ def db():
     connection = psycopg2.connect(DATABASE_URL)
     connection.autocommit = True
     with connection.cursor() as cursor:
-        cursor.execute("drop table if exists public.scan_batch_pages, public.scan_batches cascade")
+        cursor.execute("drop table if exists public.scan_batch_pages, public.scan_batches, public.scan_usage cascade")
         cursor.execute(SUPABASE_STUBS)
         cursor.execute(MIGRATION.read_text(encoding="utf-8"))
     yield connection
@@ -129,6 +131,33 @@ def test_the_daily_limit_counts_pages_started_in_the_last_day(db):
     assert one(db, "select public.scan_start(%s, 4)", batch) == ("limit",)
     assert one(db, "select state from public.scan_batches where batch_id = %s", batch) == ("open",)
     assert one(db, "select public.scan_start(%s, 5)", batch) == ("started",)
+
+
+@needsDatabase
+def test_discarding_a_started_batch_does_not_give_back_its_pages(db):
+    earlier = newBatch(db)
+    for index in range(3):
+        put(db, earlier, index)
+    one(db, "select public.scan_start(%s, 600)", earlier)
+    with db.cursor() as cursor:
+        cursor.execute("delete from public.scan_batches where batch_id = %s", (earlier,))
+    batch = newBatch(db)
+    for index in range(3):
+        put(db, batch, index)
+    assert one(db, "select public.scan_start(%s, 5)", batch) == ("limit",)
+    assert one(db, "select public.scan_start(%s, 6)", batch) == ("started",)
+
+
+@needsDatabase
+def test_starting_a_batch_left_open_for_hours_counts_as_fresh_progress(db):
+    batch = newBatch(db)
+    put(db, batch, 0)
+    with db.cursor() as cursor:
+        cursor.execute("update public.scan_batches set last_progress_at = now() - interval '3 hours' where batch_id = %s",
+                       (batch,))
+    one(db, "select public.scan_start(%s, 600)", batch)
+    assert one(db, "select last_progress_at > now() - interval '1 minute', processing_started_at is not null "
+                   "from public.scan_batches where batch_id = %s", batch) == (True, True)
 
 
 @needsDatabase

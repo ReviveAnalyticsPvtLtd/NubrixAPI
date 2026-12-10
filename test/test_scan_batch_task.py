@@ -224,3 +224,20 @@ def test_sending_work_names_the_scans_queue():
     scanBatchTask.sendProcess(app, "b1")
     scanBatchTask.sendKpis(app, "p1", "u1")
     assert [c.kwargs["queue"] for c in app.send_task.call_args_list] == ["scans", "scans"]
+
+
+def test_a_batch_started_after_sitting_open_for_a_while_is_not_taken_for_stuck():
+    store = FakeStore()
+    batchId = stale(store, "open")
+    store.addPage(batchId, 0)
+    assert store.start(batchId, 600) == "started"
+    assert scanBatchTask.watch("app", store) == {"restarted": 0, "failed": 0, "released": 0}
+
+
+def test_maintenance_forgets_page_usage_older_than_two_days():
+    store = FakeStore()
+    store.usage = [{"user_id": "u", "pages": 5, "started_at": now() - timedelta(days=3)},
+                   {"user_id": "u", "pages": 2, "started_at": now() - timedelta(hours=1)}]
+    scanBatchTask.maintain(store)
+    assert [u["pages"] for u in store.usage] == [2]
+

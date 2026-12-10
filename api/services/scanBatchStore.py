@@ -1,9 +1,9 @@
 """
 scanBatchStore.py
 
-Every Supabase call of a photo-to-data batch: the scan_batches and scan_batch_pages tables, their SQL functions
-(supabase/migrations/*_create_scan_batches.sql) and the private ScanPages bucket. Services and tasks use this one
-class, so their tests can swap in a fake.
+Supabase calls of a photo-to-data batch: the scan_batches, scan_batch_pages and scan_usage tables, their SQL
+functions (supabase/migrations/*_create_scan_batches.sql) and the private ScanPages bucket. Services and tasks use
+this class, so their tests can swap in a fake; account erasure deletes the rows with its own SQL.
 
 Page photos live at ScanPages/{projectId}/{batchId}-{index}-{uploadId}.jpg: one listing of a project's folder finds
 every page, and a name search on the batch id finds one batch's pages.
@@ -68,6 +68,10 @@ class ScanBatchStore:
         return (self.client.table("scan_batches").select("batch_id, project_id, state")
                 .lt("created_at", cutoff).neq("state", "confirming").execute().data or [])
 
+    def pruneUsage(self, cutoff: str) -> None:
+        """Usage older than the daily limit's 24-hour window no longer counts."""
+        self.client.table("scan_usage").delete().lt("started_at", cutoff).execute()
+
     def deleteProject(self, projectId: str) -> None:
         self.client.table("scan_batches").delete().eq("project_id", projectId).execute()
 
@@ -117,9 +121,10 @@ class ScanBatchStore:
         self.removePhotos(self.batchPhotos(projectId, batchId))
 
     def removeProject(self, projectId: str) -> None:
-        """Every scan row and photo of a project, for project delete and account erasure."""
-        self.deleteProject(projectId)
+        """Every scan photo and row of a project, for project delete. Photos first: if storage fails, the rows
+        stay and the 30-day maintenance removes them later."""
         self.removePhotos(self.projectPhotos(projectId))
+        self.deleteProject(projectId)
 
 
 scanBatchStore = ScanBatchStore()
