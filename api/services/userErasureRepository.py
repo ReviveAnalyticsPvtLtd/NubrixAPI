@@ -674,6 +674,12 @@ class UserErasureRepository:
                         """,
                         (projectIds,),
                     )
+                if projectIds and self._tableExists(cursor, "scan_batches"):
+                    cursor.execute(
+                        "delete from public.scan_batches where project_id = any(%s)",
+                        (projectIds,),
+                    )
+                self._deleteByUser(cursor, "scan_batches", "user_id", userId)
                 self._deleteByUser(
                     cursor,
                     "admin_trial_adjustments",
@@ -724,6 +730,7 @@ class UserErasureRepository:
             ('payment_slots', 'user_id'),
             ('payment_slot_controls', 'user_id'),
             ('payment_operations', 'user_id'),
+            ("scan_batches", "user_id"),
         )
         residuals = {}
         connection = self.connectionFactory()

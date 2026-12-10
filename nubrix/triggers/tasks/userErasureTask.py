@@ -9,6 +9,7 @@ import uuid
 
 from api.commons import client as supabaseClient
 from api.services.importJobs import ImportJobs
+from api.services.scanBatchStore import BUCKET as SCAN_BUCKET
 from api.services.adminAuditService import (
     ADMIN_AUDIT_SYSTEM_ACTOR,
     getAdminAuditService,
@@ -109,6 +110,10 @@ class UserErasureExternalCleanup:
             deleted += self._removePaths("AnalyticsHub", paths)
             if self._listPaths("AnalyticsHub", projectId):
                 raise RuntimeError("project storage remains")
+            # photographed register pages (Photo-to-Data)
+            deleted += self._removePaths(SCAN_BUCKET, self._listScanPaths(projectId))
+            if self._listScanPaths(projectId):
+                raise RuntimeError("scan page storage remains")
 
         profilePaths = [
             path
@@ -174,6 +179,15 @@ class UserErasureExternalCleanup:
                     break
                 offset += len(rows)
         return discovered
+
+    def _listScanPaths(self, projectId: str) -> list[str]:
+        """A project's scan page photos; none where the ScanPages bucket was never created."""
+        try:
+            return self._listPaths(SCAN_BUCKET, projectId)
+        except Exception as exc:
+            if "bucket not found" in str(exc).lower():
+                return []
+            raise
 
     def _removePaths(self, bucketName: str, paths: list[str]) -> int:
         bucket = self.client.storage.from_(bucketName)
@@ -260,6 +274,8 @@ class UserErasureExternalCleanup:
         for projectId in projectIds:
             if self._listPaths("AnalyticsHub", projectId):
                 raise RuntimeError("project storage remains")
+            if self._listScanPaths(projectId):
+                raise RuntimeError("scan page storage remains")
         if any(
             path.rsplit("/", 1)[-1].startswith(f"{userId}.")
             for path in self._listPaths("userProfileImages", "")
