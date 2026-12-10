@@ -81,7 +81,8 @@ begin
 end
 $$;
 
--- Process: close uploads once. Returns the state after the call, or 'missing', 'empty' or 'limit'.
+-- Process: close uploads once. Returns 'started' when this call closed them, else the batch's state,
+-- or 'missing', 'empty' or 'limit'.
 -- p_daily_limit caps the pages a user starts reading in 24 hours, this batch included.
 create or replace function public.scan_start(p_batch uuid, p_daily_limit integer)
 returns text
@@ -118,7 +119,7 @@ begin
         set state = 'queued', processing_started_at = now(), last_progress_at = now(),
             attempts = attempts + 1, updated_at = now()
         where batch_id = p_batch;
-    return 'queued';
+    return 'started';
 end
 $$;
 

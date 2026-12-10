@@ -91,7 +91,7 @@ def test_a_page_is_accepted_while_open_and_a_reupload_replaces_it(db):
 def test_a_page_after_process_is_refused_and_never_counted(db):
     batch = newBatch(db)
     put(db, batch, 0)
-    assert one(db, "select public.scan_start(%s, 600)", batch) == ("queued",)
+    assert one(db, "select public.scan_start(%s, 600)", batch) == ("started",)
     assert put(db, batch, 1) == ("closed", None)
     assert one(db, "select page_count from public.scan_status(%s)", batch) == (1,)
 
@@ -106,7 +106,7 @@ def test_pages_for_a_confirmed_or_missing_batch_are_refused(db):
 def test_process_closes_uploads_once(db):
     batch = newBatch(db)
     put(db, batch, 0)
-    assert one(db, "select public.scan_start(%s, 600)", batch) == ("queued",)
+    assert one(db, "select public.scan_start(%s, 600)", batch) == ("started",)
     assert one(db, "select public.scan_start(%s, 600)", batch) == ("queued",)
     assert one(db, "select attempts from public.scan_batches where batch_id = %s", batch) == (1,)
 
@@ -128,7 +128,7 @@ def test_the_daily_limit_counts_pages_started_in_the_last_day(db):
     put(db, batch, 1)
     assert one(db, "select public.scan_start(%s, 4)", batch) == ("limit",)
     assert one(db, "select state from public.scan_batches where batch_id = %s", batch) == ("open",)
-    assert one(db, "select public.scan_start(%s, 5)", batch) == ("queued",)
+    assert one(db, "select public.scan_start(%s, 5)", batch) == ("started",)
 
 
 @needsDatabase
