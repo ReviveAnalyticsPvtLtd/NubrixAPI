@@ -5,7 +5,7 @@ What the photo-to-data routes do (handoff rev 2, §4 and §6). Synchronous: the 
 asyncio.to_thread. Every refusal is a CustomException carrying the errorCode the mobile client matches.
 """
 
-__all__ = ["ScanBatchService", "scanBatchService", "MAX_PAGE_BYTES"]
+__all__ = ["ScanBatchService", "scanBatchService", "MAX_PAGE_BYTES", "PHOTO_TOO_LARGE"]
 
 import time
 import uuid
@@ -29,6 +29,7 @@ STILL_PROCESSING = "Still reading the pages."
 UPLOADS_CLOSED = "This batch is already being read."
 DEGENERATE = "We couldn't clearly read this batch. Try rescanning the pages."
 NAME_EXISTS = "A table with this name already exists in the project."
+PHOTO_TOO_LARGE = "This page photo is too large. Please retake it."
 _ETA_AFTER_PAGES = 3
 
 
@@ -100,8 +101,8 @@ class ScanBatchService:
                 raise _refuse(404, "NOT_FOUND", missing, f"scan: project {projectId} not owned by {user.userId}")
             raise
 
-    def _ownBatch(self, batchId: str, user) -> dict:
-        row = self.store.get(batchId) if _isUuid(batchId) else None
+    def _ownBatch(self, batchId: str, user, withDraft: bool = False) -> dict:
+        row = self.store.get(batchId, withDraft) if _isUuid(batchId) else None
         if row is None:
             raise _refuse(404, "NOT_FOUND", UNKNOWN_BATCH, f"scan: batch {batchId} not found")
         self._ownProject(row["project_id"], user, UNKNOWN_BATCH)
@@ -122,7 +123,7 @@ class ScanBatchService:
         if not data:
             raise _refuse(400, "BAD_REQUEST", "The page photo is missing. Please upload it again.")
         if len(data) > MAX_PAGE_BYTES:
-            raise _refuse(400, "BAD_REQUEST", "This page photo is too large. Please retake it.")
+            raise _refuse(400, "BAD_REQUEST", PHOTO_TOO_LARGE)
         if not self._isImage(data):
             raise _refuse(400, "BAD_REQUEST", "This page photo could not be read. Please retake it.")
         row = self._ownBatch(batchId, user)
@@ -159,7 +160,9 @@ class ScanBatchService:
     def startProcessing(self, batchId: str, user, enqueue) -> dict:
         self._ownBatch(batchId, user)
         outcome = self.store.start(batchId, self.settings["dailyPageLimit"])
-        if outcome == "started":
+        if outcome in ("started", "queued"):
+            # Sent again while queued, so a retry after a failed send gets the batch read. Only one delivery
+            # can claim a queued batch, so extra messages read nothing.
             enqueue(batchId)
             return {"state": "queued"}
         if outcome == "empty":
@@ -172,12 +175,12 @@ class ScanBatchService:
             raise _refuse(409, "ALREADY_CONFIRMED", ALREADY_CONFIRMED)
         return {"state": outcome}
 
-    # §4.4: one status read and the owner check, nothing written
+    # §4.4: one read, nothing written. Polled every 1.25 s, so ownership is the batch's own user (only the project's
+    # owner can create a batch, and a project's owner never changes) rather than a second lookup per poll.
     def getStatus(self, batchId: str, user) -> dict:
         row = self.store.status(batchId) if _isUuid(batchId) else None
-        if row is None:
+        if row is None or str(row["user_id"]) != str(user.userId):
             raise _refuse(404, "NOT_FOUND", UNKNOWN_BATCH)
-        self._ownProject(row["project_id"], user, UNKNOWN_BATCH)
         state = "ready" if row["state"] in ("confirming", "confirmed") else row["state"]
         answer = {"batchId": batchId, "state": state,
                   "pagesProcessed": int(row["pages_processed"]), "pageCount": int(row["page_count"])}
@@ -201,7 +204,7 @@ class ScanBatchService:
 
     # §4.5
     def getResult(self, batchId: str, user) -> dict:
-        row = self._ownBatch(batchId, user)
+        row = self._ownBatch(batchId, user, withDraft=True)
         state, draft = row["state"], row.get("draft")
         if state in ("confirming", "confirmed"):
             raise _refuse(409, "ALREADY_CONFIRMED", ALREADY_CONFIRMED)
@@ -245,7 +248,7 @@ class ScanBatchService:
             raise _refuse(400, "BAD_REQUEST", refused.message)
         row = self._ownBatch(batchId, user)
         projectId = row["project_id"]
-        if not self.store.move(batchId, ("ready",), {"state": "confirming", "last_progress_at": _now()}):
+        if not self.store.move(batchId, ("ready",), {"state": "confirming", "last_progress_at": _now(), "confirmed_table_name": tableName}):
             raise self._confirmRefusal(batchId)
         try:
             try:
@@ -260,7 +263,7 @@ class ScanBatchService:
                 lambda path: writeStoredTableToPath(dataLoadService._sanitizeDfForParquet(frame), projectId, tableName, path),
             )
         except Exception:
-            self.store.move(batchId, ("confirming",), {"state": "ready"})
+            self.store.move(batchId, ("confirming",), {"state": "ready", "confirmed_table_name": None})
             raise
         # The table is saved: nothing after this point may turn the answer into an error.
         try:
@@ -277,19 +280,20 @@ class ScanBatchService:
             enqueueKpis(projectId, user.userId)
         except Exception as e:
             logger.error(f"scan: KPI generation for project {projectId} could not be queued ({type(e).__name__}).")
-        self._removeBatchPhotosQuietly(projectId, batchId)
+        self._tidyQuietly(batchId, projectId)
         return {"tableName": tableName}
 
     def _markConfirmed(self, batchId: str, projectId: str, tableName: str) -> None:
         for attempt in range(3):
             try:
-                self.store.move(batchId, ("confirming",), {"state": "confirmed", "confirmed_table_name": tableName, "draft": None})
+                self.store.move(batchId, ("confirming",), {"state": "confirmed", "draft": None})
                 return
             except Exception as e:
                 failure = e
-                time.sleep(0.5 * (attempt + 1))
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
         logger.error(f"scan: batch {batchId} saved as {tableName!r} in project {projectId} but not marked confirmed "
-                     f"({type(failure).__name__}); the watchdog will offer the draft again.")
+                     f"({type(failure).__name__}); the watchdog finds the saved table and marks it.")
 
     def _confirmRefusal(self, batchId: str) -> CustomException:
         row = self.store.get(batchId)
@@ -309,11 +313,13 @@ class ScanBatchService:
         except Exception as e:
             logger.warning(f"scan: could not remove {len(paths)} page photo(s) ({type(e).__name__}).")
 
-    def _removeBatchPhotosQuietly(self, projectId: str, batchId: str) -> None:
+    def _tidyQuietly(self, batchId: str, projectId: str) -> None:
+        """A confirmed batch's photos and page results are no longer needed; maintenance removes any left after 30 days."""
         try:
             self.store.removeBatchPhotos(projectId, batchId)
+            self.store.clearPageResults(batchId)
         except Exception as e:
-            logger.warning(f"scan: could not remove the photos of batch {batchId} ({type(e).__name__}).")
+            logger.warning(f"scan: could not tidy confirmed batch {batchId} ({type(e).__name__}).")
 
 
 scanBatchService = ScanBatchService()

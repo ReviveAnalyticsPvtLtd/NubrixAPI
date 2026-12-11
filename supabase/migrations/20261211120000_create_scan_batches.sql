@@ -18,9 +18,11 @@ create table if not exists public.scan_batches (
     check (state <> 'failed' or fail_reason is not null)
 );
 
-create index if not exists scan_batches_open_by_project
-    on public.scan_batches (project_id, updated_at desc)
-    where state not in ('confirming', 'confirmed');
+-- every batch of a project (resume list, project delete) and of a user (account erasure)
+create index if not exists scan_batches_by_project on public.scan_batches (project_id, updated_at desc);
+create index if not exists scan_batches_by_user on public.scan_batches (user_id);
+-- the daily 30-day sweep
+create index if not exists scan_batches_by_created on public.scan_batches (created_at);
 
 create index if not exists scan_batches_in_flight
     on public.scan_batches (last_progress_at)
@@ -52,6 +54,7 @@ alter table public.scan_batch_pages enable row level security;
 alter table public.scan_usage enable row level security;
 revoke all on table public.scan_batches, public.scan_batch_pages, public.scan_usage from anon, authenticated;
 grant select, insert, update, delete on table public.scan_batches, public.scan_batch_pages, public.scan_usage to service_role;
+revoke all on sequence public.scan_usage_id_seq from anon, authenticated;
 grant usage on sequence public.scan_usage_id_seq to service_role;
 
 -- Upload: accept a page only while its batch is open. The batch row lock orders it against scan_start.

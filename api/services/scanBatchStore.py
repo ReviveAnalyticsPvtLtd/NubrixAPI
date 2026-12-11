@@ -17,7 +17,8 @@ from api.commons import client as sharedClient
 
 BUCKET = "ScanPages"
 _PAGE = 1000
-_BATCH_COLUMNS = "batch_id, project_id, user_id, state, fail_reason, draft, attempts, last_progress_at, created_at, updated_at"
+_BATCH_COLUMNS = "batch_id, project_id, user_id, state, fail_reason, attempts, last_progress_at, created_at, updated_at"
+_SWEEP = 500  # batches one watchdog or maintenance run handles; the rest wait for the next run
 
 
 def _now() -> str:
@@ -33,8 +34,10 @@ class ScanBatchStore:
         rows = self.client.table("scan_batches").insert({"project_id": projectId, "user_id": userId}).execute().data
         return str(rows[0]["batch_id"])
 
-    def get(self, batchId: str) -> dict | None:
-        rows = self.client.table("scan_batches").select(_BATCH_COLUMNS).eq("batch_id", batchId).limit(1).execute().data
+    def get(self, batchId: str, withDraft: bool = False) -> dict | None:
+        """The batch row; the draft (up to about 2 MB) only when asked for."""
+        columns = f"{_BATCH_COLUMNS}, draft" if withDraft else _BATCH_COLUMNS
+        rows = self.client.table("scan_batches").select(columns).eq("batch_id", batchId).limit(1).execute().data
         return rows[0] if rows else None
 
     def status(self, batchId: str) -> dict | None:
@@ -49,9 +52,10 @@ class ScanBatchStore:
 
     def move(self, batchId: str, fromStates: tuple[str, ...], values: dict) -> bool:
         """Change the batch only while it is in one of `fromStates`; True when this call changed it."""
-        rows = (self.client.table("scan_batches").update({**values, "updated_at": _now()})
-                .eq("batch_id", batchId).in_("state", list(fromStates)).execute().data)
-        return bool(rows)
+        # minimal: the changed row (with a draft of up to about 2 MB) is not sent back, only how many rows changed
+        response = (self.client.table("scan_batches").update({**values, "updated_at": _now()}, count="exact", returning="minimal")
+                    .eq("batch_id", batchId).in_("state", list(fromStates)).execute())
+        return bool(response.count)
 
     def touch(self, batchId: str) -> None:
         now = _now()
@@ -61,12 +65,12 @@ class ScanBatchStore:
         self.client.table("scan_batches").delete().eq("batch_id", batchId).execute()
 
     def inFlightBefore(self, states: tuple[str, ...], cutoff: str) -> list[dict]:
-        return (self.client.table("scan_batches").select("batch_id, state, attempts")
-                .in_("state", list(states)).lt("last_progress_at", cutoff).execute().data or [])
+        return (self.client.table("scan_batches").select("batch_id, project_id, state, attempts, confirmed_table_name")
+                .in_("state", list(states)).lt("last_progress_at", cutoff).limit(_SWEEP).execute().data or [])
 
     def createdBefore(self, cutoff: str) -> list[dict]:
         return (self.client.table("scan_batches").select("batch_id, project_id, state")
-                .lt("created_at", cutoff).neq("state", "confirming").execute().data or [])
+                .lt("created_at", cutoff).neq("state", "confirming").order("created_at").limit(_SWEEP).execute().data or [])
 
     def pruneUsage(self, cutoff: str) -> None:
         """Usage older than the daily limit's 24-hour window no longer counts."""
@@ -83,6 +87,14 @@ class ScanBatchStore:
     def pages(self, batchId: str) -> list[dict]:
         return (self.client.table("scan_batch_pages").select("page_index, storage_path, processed, unread, page_result")
                 .eq("batch_id", batchId).order("page_index").execute().data or [])
+
+    def clearPageResults(self, batchId: str) -> None:
+        """A confirmed batch's read pages: the table holds them now."""
+        self.client.table("scan_batch_pages").update({"page_result": None}).eq("batch_id", batchId).execute()
+
+    def tableSaved(self, projectId: str, tableName: str) -> bool:
+        from api.commons import tableFileState
+        return tableFileState(self.client, projectId, tableName) is not None
 
     def savePage(self, batchId: str, index: int, result: dict | None, unread: bool) -> None:
         (self.client.table("scan_batch_pages").update({"page_result": result, "processed": True, "unread": unread})

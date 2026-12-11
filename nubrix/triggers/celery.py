@@ -175,7 +175,7 @@ celeryApp.conf.beat_schedule = {
     "notification-dispatch-every-minute": {"task": f"{APP_NAME}.notificationDispatch", "schedule": crontab(minute="*")},
     "notification-reconciliation-every-5min": {"task": f"{APP_NAME}.notificationReconciliation", "schedule": crontab(minute="*/5")},
     "notification-cleanup-daily": {"task": f"{APP_NAME}.notificationCleanup", "schedule": crontab(minute=0, hour=4)},
-    "scan-batch-watchdog-every-10min": {"task": scanBatchTask.WATCHDOG_TASK, "schedule": crontab(minute="*/10")},
+    "scan-batch-watchdog-every-2min": {"task": scanBatchTask.WATCHDOG_TASK, "schedule": crontab(minute="*/2")},
     "scan-batch-maintenance-daily": {"task": scanBatchTask.MAINTENANCE_TASK, "schedule": crontab(minute=30, hour=4)},
 }
 celeryApp.conf.timezone = "UTC"

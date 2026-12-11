@@ -17,27 +17,27 @@ class Bucket:
 
 
 class Query:
-    def __init__(self, log, table, data):
-        self.log, self.table, self.data = log, table, data
+    def __init__(self, log, table, data, count):
+        self.log, self.table, self.data, self.count = log, table, data, count
 
     def __getattr__(self, name):
         def step(*args, **kwargs):
-            self.log.append((self.table, name, args))
+            self.log.append((self.table, name, args, kwargs))
             return self
         return step
 
     def execute(self):
-        return type("Result", (), {"data": self.data})()
+        return type("Result", (), {"data": self.data, "count": self.count})()
 
 
 class Client:
-    def __init__(self, bucket, data=None):
-        self.bucket, self.data, self.log = bucket, data, []
+    def __init__(self, bucket, data=None, count=None):
+        self.bucket, self.data, self.count, self.log = bucket, data, count, []
         self.storage = type("Storage", (), {"from_": lambda _, name: bucket if name == BUCKET else None})()
 
     def table(self, name):
-        self.log.append((name, "table", ()))
-        return Query(self.log, name, self.data)
+        self.log.append((name, "table", (), {}))
+        return Query(self.log, name, self.data, self.count)
 
 
 def test_a_project_listing_pages_through_every_photo():
@@ -50,9 +50,21 @@ def test_a_batch_listing_keeps_only_that_batch():
     assert ScanBatchStore(Client(bucket)).batchPhotos("p1", "b1") == ["p1/b1-0-x.jpg", "p1/b1-1-x.jpg"]
 
 
-def test_a_move_that_changed_no_row_reports_false():
-    assert ScanBatchStore(Client(Bucket([]), data=[])).move("b1", ("ready",), {"state": "confirming"}) is False
-    assert ScanBatchStore(Client(Bucket([]), data=[{"batch_id": "b1"}])).move("b1", ("ready",), {"state": "x"}) is True
+def test_a_move_reports_whether_it_changed_a_row_without_sending_the_row_back():
+    assert ScanBatchStore(Client(Bucket([]), count=0)).move("b1", ("ready",), {"state": "confirming"}) is False
+    client = Client(Bucket([]), count=1)
+    assert ScanBatchStore(client).move("b1", ("ready",), {"state": "x"}) is True
+    update = next(step for step in client.log if step[1] == "update")
+    assert (update[3]["returning"], update[3]["count"]) == ("minimal", "exact")
+
+
+def test_a_batch_read_leaves_the_draft_out_unless_asked():
+    client = Client(Bucket([]), data=[{"batch_id": "b1"}])
+    store = ScanBatchStore(client)
+    store.get("b1")
+    store.get("b1", withDraft=True)
+    selects = [step[2][0] for step in client.log if step[1] == "select"]
+    assert "draft" not in selects[0] and selects[1].endswith(", draft")
 
 
 def test_project_photos_go_before_rows_and_a_storage_failure_keeps_the_rows():
@@ -60,9 +72,9 @@ def test_project_photos_go_before_rows_and_a_storage_failure_keeps_the_rows():
     failing = Client(Bucket(["b-0-x.jpg"], failRemove=True))
     with pytest.raises(RuntimeError):
         ScanBatchStore(failing).removeProject("p1")
-    assert not any(step == "delete" for _, step, _ in failing.log)
+    assert not any(step[1] == "delete" for step in failing.log)
 
     working = Client(Bucket(["b-0-x.jpg"]))
     ScanBatchStore(working).removeProject("p1")
     assert working.bucket.removed == ["p1/b-0-x.jpg"]
-    assert ("scan_batches", "delete", ()) in working.log
+    assert ("scan_batches", "delete", (), {}) in working.log

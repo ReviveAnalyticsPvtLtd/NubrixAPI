@@ -27,7 +27,8 @@ from utils.logger import logger
 
 # the key, project or model is wrong: no page can be read until it is fixed, so the whole batch waits and retries
 _CONFIGURATION = ("401", "403", "api key", "api_key", "permission", "unauthenticated", "billing")
-_TRANSIENT = ("429", "500", "502", "503", "504", "rate", "quota", "unavailable", "deadline", "timeout",
+# "rate limit", not "rate": a model error names the generateContent method, which would read as a rate limit
+_TRANSIENT = ("429", "500", "502", "503", "504", "rate limit", "ratelimit", "rate_limit", "quota", "unavailable", "deadline", "timeout",
               "timed out", "connection", "overloaded", "resource_exhausted", "internal")
 
 

@@ -121,6 +121,19 @@ def test_a_column_with_any_text_keeps_every_value_as_written():
     assert cells(frame, "Remarks") == ["1,000", "carry fwd"]
 
 
+def test_register_dates_are_read_day_first():
+    import pandas as pd
+    frame = confirmFrame(["Date", "Note"], [["03/11/2026", "03/11/2026 cash"], ["15.11.26", "x"], ["-", "y"]])
+    assert cells(frame, "Date")[:2] == [pd.Timestamp("2026-11-03"), pd.Timestamp("2026-11-15")]
+    assert pd.isna(cells(frame, "Date")[2])
+    assert cells(frame, "Note")[0] == "03/11/2026 cash"
+
+
+def test_a_date_column_with_an_impossible_date_stays_text():
+    frame = confirmFrame(["Date"], [["31/02/2026"], ["01/03/2026"]])
+    assert cells(frame, "Date") == ["31/02/2026", "01/03/2026"]
+
+
 def test_an_unedited_placeholder_row_is_dropped_and_an_edited_one_kept():
     frame = confirmFrame(["A", "B"], [
         [placeholderText(4), ""],

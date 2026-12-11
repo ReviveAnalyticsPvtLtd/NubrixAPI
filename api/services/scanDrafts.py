@@ -21,6 +21,7 @@ MOSTLY_UNREAD = "We couldn't clearly read most of these pages. Try rescanning th
 _PLACEHOLDER = "Page {n} could not be read. Rescan it or type its rows in."
 _EMPTY_MARKERS = {"", "—", "–", "-"}
 _NUMBER = re.compile(r"^[-+]?\d[\d,]*(\.\d+)?$")
+_DAY_FIRST = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-](\d{2}|\d{4})")
 
 
 def placeholderText(pageIndex: int) -> str:
@@ -143,8 +144,10 @@ def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
     """The confirmed table before the loaders' usual typing.
 
     Unedited placeholder rows are dropped. Empty markers ("", "—", "–", "-") become empty. A column whose
-    every remaining value is a number, written with thousands commas or a rupee sign or not, becomes numbers;
-    any other column keeps its text exactly as written.
+    every remaining value is a number, written with thousands commas or a rupee sign or not, becomes numbers.
+    A column whose every value is a d/m/y date (03/11/2026, 3-11-26, 15.11.2026) becomes dates read day first,
+    as Indian registers write them; the loaders' typing would read 03/11 as 11 March. Any other column keeps
+    its text exactly as written.
     """
     kept = [row for row in rows if not _isUneditedPlaceholder(row)]
     data = [[None if v.strip() in _EMPTY_MARKERS else v for v in row] for row in kept]
@@ -155,4 +158,8 @@ def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
         if present and all(n is not None for n in numbers):
             frame[column] = [None if v is None else _number(v) for v in frame[column]]
             frame[column] = pd.to_numeric(frame[column])
+        elif present and all(_DAY_FIRST.fullmatch(v.strip()) for v in present):
+            dates = pd.to_datetime(frame[column], dayfirst=True, format="mixed", errors="coerce")
+            if dates.notna().sum() == len(present):  # 31/02/2026 is not a date: the column stays text
+                frame[column] = dates
     return frame

@@ -6,8 +6,10 @@ Reading and KPI tasks run on the `scans` queue (supervisord `celery-scans`), so 
 workers that run billing jobs, nor wait behind hours-long database imports.
 
 One task reads a whole batch: the first page gives the register's columns, the rest are read against them,
-`maxConcurrency` at a time. Every page's result is stored as soon as it is read, so a task that is delivered
-again (acks_late) or restarted by the watchdog skips what is done.
+`maxConcurrency` at a time. Only the delivery that moves a batch from queued to processing reads it, so extra
+messages (a resent process call, a redelivery) read nothing. Every page's result is stored as soon as it is read
+and the batch's progress time is kept fresh, so when a reader dies the watchdog queues the batch again within
+minutes and the next reader skips what is done.
 
 The default worker, beat and the API import this module, so services and the AI stack are imported only
 inside the task bodies.
@@ -38,7 +40,9 @@ SERVICE_DOWN = "We couldn't reach the reading service. Please try again."
 STUCK = "We couldn't finish reading this batch. Please try again."
 _SERVICE_RETRIES, _SERVICE_RETRY_SECONDS = 3, 60
 _HEADER_TRIES = 3
-_STUCK_AFTER = timedelta(minutes=15)
+_STALLED_AFTER = timedelta(minutes=3)  # a live reader records progress at least every _PROGRESS_EVERY
+_PROGRESS_EVERY = timedelta(seconds=30)
+_CONFIRM_STUCK_AFTER = timedelta(minutes=15)  # a confirm writes the table and its metadata, which can take minutes
 _MAX_ATTEMPTS = 3
 _KEEP_FOR = timedelta(days=30)
 
@@ -77,10 +81,10 @@ def processBatch(task, batchId: str, store=None, extractor=None) -> None:
 
     store = store or _store()
     row = store.get(batchId)
-    if row is None or row["state"] not in ("queued", "processing"):
+    if row is None or row["state"] != "queued" or not store.move(
+            batchId, ("queued",), {"state": "processing", "last_progress_at": _now().isoformat()}):
         logger.info(f"scan: batch {batchId} is not waiting to be read ({row and row['state']}); nothing to do.")
         return
-    store.move(batchId, ("queued",), {"state": "processing"})
     extractor = extractor or _extractor(row["project_id"], row["user_id"])
     try:
         columns = asyncio.run(_readPages(store, batchId, extractor))
@@ -92,6 +96,8 @@ def processBatch(task, batchId: str, store=None, extractor=None) -> None:
         return
     except ReadingServiceDown:
         if task is not None and task.request.retries < _SERVICE_RETRIES:
+            # queued again, so the retry's delivery can claim it
+            store.move(batchId, ("processing",), {"state": "queued", "last_progress_at": _now().isoformat()})
             raise task.retry(countdown=_SERVICE_RETRY_SECONDS, max_retries=_SERVICE_RETRIES)
         store.move(batchId, ("queued", "processing"), {"state": "failed", "fail_reason": SERVICE_DOWN})
         logger.error(f"scan: batch {batchId} failed: the reading service stayed unreachable.")
@@ -119,6 +125,14 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
     pages = await asyncio.to_thread(store.pages, batchId)
     if not pages:
         raise _BatchGone()
+    lastProgress = [_now()]
+
+    async def progressed() -> None:
+        # at most one write per _PROGRESS_EVERY, not one per page; enough for the watchdog to see the reader is alive
+        if _now() - lastProgress[0] >= _PROGRESS_EVERY:
+            lastProgress[0] = _now()
+            await asyncio.to_thread(store.touch, batchId)
+
     columns = next((p["page_result"]["headers"] for p in pages
                     if p.get("page_result") and p["page_result"].get("headers")), [])
     waiting = [p for p in pages if not p["processed"]]
@@ -134,7 +148,7 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             read = await extractor.readPage(base64.b64encode(photo).decode("ascii"), known or None)
         except PageUnreadable:
             await asyncio.to_thread(store.savePage, batchId, page["page_index"], None, True)
-            await asyncio.to_thread(store.touch, batchId)
+            await progressed()
             return []
         headers = known or read["headers"]
         rows, doubtful = pageRows(read["rows"], len(headers), read["doubtful"]) if headers else ([], [])
@@ -142,7 +156,7 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
         if not known:
             result["headers"] = headers
         await asyncio.to_thread(store.savePage, batchId, page["page_index"], result, False)
-        await asyncio.to_thread(store.touch, batchId)
+        await progressed()
         return headers
 
     tries = 0
@@ -187,28 +201,43 @@ def _first(group: BaseExceptionGroup) -> BaseException:
 
 # sweeps
 def watch(app, store=None, now: datetime | None = None) -> dict:
-    """Restart batches whose reading stopped making progress, fail them after three tries, and release stuck confirms."""
+    """Queue again batches whose reader died (failing them after three tries), resend queued batches whose message
+    was lost or is still waiting, and settle confirms that stopped."""
     store = store or _store()
     now = now or _now()
-    cutoff = (now - _STUCK_AFTER).isoformat()
-    restarted = failed = released = 0
-    for batch in store.inFlightBefore(("queued", "processing"), cutoff):
+    stamp = now.isoformat()
+    restarted = resent = failed = settled = 0
+    for batch in store.inFlightBefore(("queued", "processing"), (now - _STALLED_AFTER).isoformat()):
+        batchId = batch["batch_id"]
         try:
-            if batch["attempts"] < _MAX_ATTEMPTS:
-                if store.move(batch["batch_id"], (batch["state"],), {"attempts": batch["attempts"] + 1, "last_progress_at": now.isoformat()}):
-                    sendProcess(app, batch["batch_id"])
-                    restarted += 1
-            elif store.move(batch["batch_id"], (batch["state"],), {"state": "failed", "fail_reason": STUCK}):
-                failed += 1
+            if batch["state"] == "queued":
+                # waiting for a free reader, or its message was lost: send it again, which never reads it twice
+                if store.move(batchId, ("queued",), {"last_progress_at": stamp}):
+                    sendProcess(app, batchId)
+                    resent += 1
+            elif batch["attempts"] >= _MAX_ATTEMPTS:
+                if store.move(batchId, ("processing",), {"state": "failed", "fail_reason": STUCK}):
+                    failed += 1
+            elif store.move(batchId, ("processing",), {"state": "queued", "attempts": batch["attempts"] + 1, "last_progress_at": stamp}):
+                sendProcess(app, batchId)
+                restarted += 1
         except Exception as e:
-            logger.error(f"scan watchdog: batch {batch['batch_id']} could not be handled ({type(e).__name__}).")
-    for batch in store.inFlightBefore(("confirming",), cutoff):
-        # a confirm that crashed; _writeTable already gave back any table-name claims
-        if store.move(batch["batch_id"], ("confirming",), {"state": "ready"}):
-            released += 1
-    if restarted or failed or released:
-        logger.info(f"scan watchdog: restarted {restarted}, failed {failed}, released {released}.")
-    return {"restarted": restarted, "failed": failed, "released": released}
+            logger.error(f"scan watchdog: batch {batchId} could not be handled ({type(e).__name__}).")
+    for batch in store.inFlightBefore(("confirming",), (now - _CONFIRM_STUCK_AFTER).isoformat()):
+        # A confirm that stopped. If its table was saved, the batch is confirmed; else _writeTable gave back the
+        # name's claims and the draft is offered again.
+        try:
+            name = batch.get("confirmed_table_name")
+            if name and store.tableSaved(batch["project_id"], name):
+                done = store.move(batch["batch_id"], ("confirming",), {"state": "confirmed", "draft": None})
+            else:
+                done = store.move(batch["batch_id"], ("confirming",), {"state": "ready", "confirmed_table_name": None})
+            settled += bool(done)
+        except Exception as e:
+            logger.error(f"scan watchdog: confirm of batch {batch['batch_id']} could not be settled ({type(e).__name__}).")
+    if restarted or resent or failed or settled:
+        logger.info(f"scan watchdog: restarted {restarted}, resent {resent}, failed {failed}, settled {settled}.")
+    return {"restarted": restarted, "resent": resent, "failed": failed, "settled": settled}
 
 
 def maintain(store=None, now: datetime | None = None) -> dict:

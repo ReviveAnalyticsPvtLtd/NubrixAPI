@@ -14,6 +14,7 @@ class FakeStore:
         self.photos: dict[str, bytes] = {}
         self.failRemove = False
         self.usage: list[dict] = []
+        self.savedTables: set[tuple[str, str]] = set()
 
     def add(self, projectId="p1", userId="owner-user", state="open", **values) -> str:
         batchId = str(uuid.uuid4())
@@ -36,9 +37,11 @@ class FakeStore:
     def create(self, projectId, userId):
         return self.add(projectId, userId)
 
-    def get(self, batchId):
+    def get(self, batchId, withDraft=False):
         row = self.batches.get(batchId)
-        return dict(row) if row else None
+        if not row:
+            return None
+        return dict(row) if withDraft else {k: v for k, v in row.items() if k != "draft"}
 
     def status(self, batchId):
         row = self.batches.get(batchId)
@@ -114,6 +117,13 @@ class FakeStore:
                                        "unread": False, "page_result": None}
         row["updated_at"] = now().isoformat()
         return "ok", previous["storage_path"] if previous else None
+
+    def clearPageResults(self, batchId):
+        for page in self.pagesOf.get(batchId, {}).values():
+            page["page_result"] = None
+
+    def tableSaved(self, projectId, tableName):
+        return (projectId, tableName) in self.savedTables
 
     def pages(self, batchId):
         return [dict(p) for _, p in sorted(self.pagesOf.get(batchId, {}).items())]

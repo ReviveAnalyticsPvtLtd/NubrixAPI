@@ -101,7 +101,7 @@ def test_no_heading_on_any_page_leaves_no_draft():
 
 def test_a_restarted_batch_skips_pages_already_read_and_reuses_the_heading():
     store = FakeStore()
-    batchId = batchWith(store, 2, state="processing")
+    batchId = batchWith(store, 2)  # queued again by the watchdog after its reader died
     store.savePage(batchId, 0, {"headers": ["A"], "rows": [["a"]], "doubtful": []}, False)
     extractor = FakeExtractor({1: {"rows": [["b"]]}})
     scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
@@ -115,7 +115,7 @@ def test_an_unreachable_model_retries_the_batch_then_fails_it():
     extractor = FakeExtractor({0: {"headers": ["A"], "rows": [["a"]]}, 1: ReadingServiceDown()})
     with pytest.raises(Retry):
         scanBatchTask.processBatch(FakeTask(retries=0), batchId, store, extractor)
-    assert store.batches[batchId]["state"] == "processing"
+    assert store.batches[batchId]["state"] == "queued"  # so the retry's delivery can claim it
     scanBatchTask.processBatch(FakeTask(retries=3), batchId, store, extractor)
     assert (store.batches[batchId]["state"], store.batches[batchId]["fail_reason"]) == ("failed", scanBatchTask.SERVICE_DOWN)
 
@@ -134,7 +134,8 @@ def test_a_batch_discarded_while_it_is_read_ends_quietly():
     assert batchId not in store.batches
 
 
-@pytest.mark.parametrize("state", ["open", "ready", "failed", "confirmed"])
+# "processing": another delivery claimed it, so a resent or redelivered message reads nothing twice
+@pytest.mark.parametrize("state", ["open", "processing", "ready", "failed", "confirmed"])
 def test_a_batch_not_waiting_to_be_read_is_left_alone(state):
     store = FakeStore()
     batchId = batchWith(store, 1, state=state)
@@ -143,29 +144,77 @@ def test_a_batch_not_waiting_to_be_read_is_left_alone(state):
     assert extractor.calls == [] and store.batches[batchId]["state"] == state
 
 
-def stale(store, state, attempts=0):
-    return store.add(state=state, attempts=attempts, last_progress_at=(now() - timedelta(minutes=20)).isoformat())
+def stale(store, state, attempts=0, **values):
+    return store.add(state=state, attempts=attempts, last_progress_at=(now() - timedelta(minutes=20)).isoformat(), **values)
 
 
-def test_the_watchdog_restarts_stuck_batches_then_fails_them(monkeypatch):
+def test_the_watchdog_queues_dead_readers_again_resends_waiting_batches_and_gives_up_after_three(monkeypatch):
     store = FakeStore()
     sent = Mock()
     monkeypatch.setattr(scanBatchTask, "sendProcess", sent)
     restart = stale(store, "processing", attempts=1)
-    giveUp = stale(store, "queued", attempts=3)
+    waiting = stale(store, "queued", attempts=3)  # never claimed: waiting never counts as a try
+    giveUp = stale(store, "processing", attempts=3)
     fresh = store.add(state="processing")
-    assert scanBatchTask.watch("app", store) == {"restarted": 1, "failed": 1, "released": 0}
-    sent.assert_called_once_with("app", restart)
-    assert store.batches[restart]["attempts"] == 2
+    assert scanBatchTask.watch("app", store) == {"restarted": 1, "resent": 1, "failed": 1, "settled": 0}
+    assert sorted(c.args[1] for c in sent.call_args_list) == sorted([restart, waiting])
+    assert (store.batches[restart]["state"], store.batches[restart]["attempts"]) == ("queued", 2)
+    assert (store.batches[waiting]["state"], store.batches[waiting]["attempts"]) == ("queued", 3)
     assert (store.batches[giveUp]["state"], store.batches[giveUp]["fail_reason"]) == ("failed", scanBatchTask.STUCK)
     assert store.batches[fresh]["state"] == "processing"
 
 
-def test_the_watchdog_releases_a_confirm_that_crashed():
+def test_a_reader_that_stopped_recording_progress_three_minutes_ago_counts_as_dead(monkeypatch):
     store = FakeStore()
-    batchId = stale(store, "confirming")
-    assert scanBatchTask.watch("app", store)["released"] == 1
-    assert store.batches[batchId]["state"] == "ready"
+    monkeypatch.setattr(scanBatchTask, "sendProcess", Mock())
+    dead = store.add(state="processing", attempts=1, last_progress_at=(now() - timedelta(minutes=4)).isoformat())
+    alive = store.add(state="processing", attempts=1, last_progress_at=(now() - timedelta(minutes=1)).isoformat())
+    assert scanBatchTask.watch("app", store)["restarted"] == 1
+    assert (store.batches[dead]["state"], store.batches[alive]["state"]) == ("queued", "processing")
+
+
+def test_the_watchdog_offers_the_draft_again_after_a_confirm_that_crashed_before_saving():
+    store = FakeStore()
+    batchId = stale(store, "confirming", confirmed_table_name="sales")
+    assert scanBatchTask.watch("app", store)["settled"] == 1
+    assert (store.batches[batchId]["state"], store.batches[batchId]["confirmed_table_name"]) == ("ready", None)
+
+
+def test_the_watchdog_marks_a_confirm_whose_table_was_saved_as_confirmed():
+    store = FakeStore()
+    batchId = stale(store, "confirming", confirmed_table_name="sales", draft={"columns": ["A"]})
+    store.savedTables.add(("p1", "sales"))
+    assert scanBatchTask.watch("app", store)["settled"] == 1
+    assert (store.batches[batchId]["state"], store.batches[batchId]["draft"]) == ("confirmed", None)
+
+
+def test_a_confirm_still_running_is_left_alone():
+    store = FakeStore()
+    batchId = store.add(state="confirming", last_progress_at=(now() - timedelta(minutes=5)).isoformat())
+    assert scanBatchTask.watch("app", store)["settled"] == 0
+    assert store.batches[batchId]["state"] == "confirming"
+
+
+def test_two_deliveries_of_one_batch_read_it_once():
+    store = FakeStore()
+    batchId = batchWith(store, 1)
+    extractor = FakeExtractor({0: {"headers": ["A"], "rows": [["a"]]}})
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    assert extractor.calls == [(0, None)]
+
+
+def test_progress_is_recorded_at_most_every_thirty_seconds(monkeypatch):
+    store = FakeStore()
+    store.touch = Mock()
+    batchId = batchWith(store, 3)
+    extractor = FakeExtractor({0: {"headers": ["A"], "rows": [["a"]]}, 1: {"rows": [["b"]]}, 2: {"rows": [["c"]]}})
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    store.touch.assert_not_called()  # three quick pages: the claim's own time is fresh enough
+    monkeypatch.setattr(scanBatchTask, "_PROGRESS_EVERY", timedelta(0))
+    batchId = batchWith(store, 3)
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    assert store.touch.call_count == 3
 
 
 def test_maintenance_removes_old_batches_and_their_photos():
@@ -231,7 +280,7 @@ def test_a_batch_started_after_sitting_open_for_a_while_is_not_taken_for_stuck()
     batchId = stale(store, "open")
     store.addPage(batchId, 0)
     assert store.start(batchId, 600) == "started"
-    assert scanBatchTask.watch("app", store) == {"restarted": 0, "failed": 0, "released": 0}
+    assert scanBatchTask.watch("app", store) == {"restarted": 0, "resent": 0, "failed": 0, "settled": 0}
 
 
 def test_maintenance_forgets_page_usage_older_than_two_days():

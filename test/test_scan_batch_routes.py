@@ -176,14 +176,22 @@ def test_a_batch_in_someone_elses_project_is_not_found(env):
 
 
 # §4.3
-def test_process_starts_reading_once(env):
+def test_process_starts_reading_once_and_sends_a_queued_batch_again(env):
     batchId = env.store.add()
     env.store.addPage(batchId, 0)
     first = env.client.post(f"{URL}/{batchId}/process")
     again = env.client.post(f"{URL}/{batchId}/process")
     assert (first.status_code, first.json()) == (202, {"state": "queued"})
     assert (again.status_code, again.json()) == (202, {"state": "queued"})
-    env.sendProcess.assert_called_once_with("app", batchId)
+    # sent again, so a retry after a lost message gets it read; the worker's claim reads it once
+    assert env.sendProcess.call_count == 2
+    assert [u["pages"] for u in env.store.usage] == [1]
+
+
+def test_process_on_a_batch_being_read_sends_nothing(env):
+    batchId = env.store.add(state="processing")
+    assert env.client.post(f"{URL}/{batchId}/process").json() == {"state": "processing"}
+    env.sendProcess.assert_not_called()
 
 
 def test_process_with_no_pages_is_refused(env):
@@ -298,6 +306,7 @@ def test_confirm_stores_the_table_and_queues_kpis(env):
     env.metadata.assert_called_once()
     env.sendKpis.assert_called_once_with("app", "p1", OWNER.userId)
     assert env.store.photos == {}
+    assert env.store.pagesOf[batchId][0]["page_result"] is None
 
 
 def test_a_second_confirm_is_already_confirmed(env):
@@ -325,7 +334,7 @@ def test_a_failed_write_leaves_the_batch_ready(env, monkeypatch):
     monkeypatch.setattr(dataLoadService, "_writeTable", broken)
     batchId = env.store.add(state="ready", draft=DRAFT)
     assert env.client.post(f"{URL}/{batchId}/confirm", json=BODY).status_code == 500
-    assert env.store.batches[batchId]["state"] == "ready"
+    assert (env.store.batches[batchId]["state"], env.store.batches[batchId]["confirmed_table_name"]) == ("ready", None)
 
 
 def test_a_failed_metadata_step_still_confirms(env):
@@ -380,7 +389,7 @@ def test_a_database_outage_answers_a_flat_503(env, monkeypatch):
 @pytest.mark.parametrize("method, suffix", [("get", "status"), ("get", "result"), ("post", "process"),
                                             ("delete", ""), ("post", "confirm")])
 def test_another_users_batch_is_unknown_and_left_alone(env, method, suffix):
-    batchId = env.store.add(projectId="p2", state="ready", draft=DRAFT)
+    batchId = env.store.add(projectId="p2", userId="someone-else", state="ready", draft=DRAFT)
     env.store.addPage(batchId, 0)
     url = f"{URL}/{batchId}/{suffix}".rstrip("/")
     response = getattr(env.client, method)(url, **({"json": BODY} if suffix == "confirm" else {}))
@@ -463,3 +472,29 @@ def test_a_saved_table_is_never_answered_as_an_error(env, monkeypatch):
     response = env.client.post(f"{URL}/{batchId}/confirm", json=BODY)
     assert (response.status_code, response.json()) == (201, {"tableName": "Ledger_register_Nov_2026"})
     assert "Ledger_register_Nov_2026" in env.written
+
+
+# second review round
+def test_an_upload_body_far_over_the_cap_is_refused_unread(env):
+    batchId = env.store.add()
+    response = upload(env, batchId, 0, JPEG + b"\0" * (serviceModule.MAX_PAGE_BYTES + 128 * 1024))
+    refused(response, 400, "BAD_REQUEST")
+    assert response.json()["message"] == serviceModule.PHOTO_TOO_LARGE
+    assert env.store.photos == {} and env.store.pagesOf[batchId] == {}
+
+
+def test_a_failed_owner_lookup_keeps_its_own_503(env, monkeypatch):
+    class Down(Owners):
+        def execute(self):
+            raise RuntimeError("postgrest down")
+    monkeypatch.setattr(commons, "client", Down())
+    batchId = env.store.add(state="ready", draft=DRAFT)
+    refused(env.client.get(f"{URL}/{batchId}/result"), 503, "PROJECT_ACCESS_UNAVAILABLE")
+
+
+def test_status_of_the_callers_batch_needs_no_project_lookup(env, monkeypatch):
+    class Down(Owners):
+        def execute(self):
+            raise AssertionError("status looked the project up")
+    monkeypatch.setattr(commons, "client", Down())
+    assert env.client.get(f"{URL}/{env.store.add()}/status").status_code == 200

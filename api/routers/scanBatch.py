@@ -2,7 +2,8 @@
 scanBatch.py
 
 Photo-to-Data routes, mounted at /loaders/scanBatch (handoff rev 2, §4). Every route but the status poll needs an
-active subscription; the poll takes the cached plan check. Every route checks the caller owns the project. Inputs are read raw and checked in the service, so a malformed request
+active subscription; the poll takes the cached plan check. Every route checks the caller owns the project (the poll:
+that the batch is the caller's). Inputs are read raw and checked in the service, so a malformed request
 gets the contract's 400 BAD_REQUEST rather than FastAPI's 422, which the mobile client reads as an unreadable batch.
 """
 
@@ -15,7 +16,7 @@ from starlette.datastructures import UploadFile
 from fastapi.responses import ORJSONResponse
 
 from api.commons import UserContext, requireActiveSubscription, requireProductAccess, requireProjectOwner
-from api.services.scanBatchService import MAX_PAGE_BYTES, UNKNOWN_PROJECT, scanBatchService
+from api.services.scanBatchService import MAX_PAGE_BYTES, PHOTO_TOO_LARGE, UNKNOWN_PROJECT, scanBatchService
 from nubrix.triggers.tasks import scanBatchTask
 from utils.exceptionHandler import CustomException, raiseHttpException
 
@@ -38,6 +39,7 @@ class _ScanRoute(APIRoute):
 router = APIRouter(route_class=_ScanRoute)
 UNAVAILABLE = "Something went wrong on our side. Please try again."
 MAX_CONFIRM_BYTES = 2 * 1024 * 1024
+_MULTIPART_ROOM = 64 * 1024  # the index field and part headers around the photo
 
 
 def _celeryApp():
@@ -50,6 +52,8 @@ async def _run(function, *args, status: int = 200):
         return ORJSONResponse(status_code=status, content=await asyncio.to_thread(function, *args))
     except CustomException as e:
         raiseHttpException(e)
+    except HTTPException:
+        raise  # already flat, e.g. the owner check's 503 PROJECT_ACCESS_UNAVAILABLE
     except Exception as e:
         # any unexpected error (a database or storage outage, or a bug): flat 503, the detail stays in the log
         raiseHttpException(CustomException(e, statusCode=503, uiMessage=UNAVAILABLE))
@@ -57,6 +61,16 @@ async def _run(function, *args, status: int = 200):
 
 def _badRequest(message: str):
     raiseHttpException(CustomException(ValueError(message), statusCode=400, uiMessage=message, errorCode="BAD_REQUEST"))
+
+
+async def _cappedBody(request: Request, cap: int) -> bytes | None:
+    """The request body, or None as soon as it passes `cap`, so an oversized body is never held whole."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > cap:
+            return None
+    return bytes(body)
 
 
 # Declared before the batch routes, so "open" is never read as a batch id.
@@ -77,14 +91,21 @@ async def createBatch(projectId: str, user: UserContext = Depends(requireActiveS
 @router.post("/{batchId}/page")
 async def uploadPage(batchId: str, request: Request, user: UserContext = Depends(requireActiveSubscription)):
     """Store one page photo at its index; a page sent again for the same index replaces it."""
+    body = await _cappedBody(request, MAX_PAGE_BYTES + _MULTIPART_ROOM)
+    if body is None:
+        _badRequest(PHOTO_TOO_LARGE)
+
+    async def replay():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    data, index = None, None
     try:
-        form = await request.form(max_files=1, max_fields=4)
+        async with Request(request.scope, replay).form(max_files=1, max_fields=4) as form:
+            upload, index = form.get("file"), form.get("index")
+            if isinstance(upload, UploadFile):
+                data = await upload.read(MAX_PAGE_BYTES + 1)
     except Exception:
         _badRequest("The page could not be uploaded. Please try again.")
-    upload, index = form.get("file"), form.get("index")
-    data = None
-    if isinstance(upload, UploadFile):
-        data = await upload.read(MAX_PAGE_BYTES + 1)
     return await _run(scanBatchService.uploadPage, batchId, user, index, data)
 
 
@@ -96,7 +117,7 @@ async def startProcessing(batchId: str, user: UserContext = Depends(requireActiv
 
 
 # Polled every 1.25 s: requireProductAccess remembers the plan answer for a minute, where requireActiveSubscription
-# reads it on every call. Only an active subscription can create a batch, and ownership is still checked each time.
+# reads it on every call. Only an active subscription can create a batch, and the batch's user is checked each time.
 @router.get("/{batchId}/status")
 async def getStatus(batchId: str, user: UserContext = Depends(requireProductAccess)):
     """Reading progress. A pure read: the mobile client polls it every few seconds."""
@@ -118,8 +139,8 @@ async def discardBatch(batchId: str, user: UserContext = Depends(requireActiveSu
 @router.post("/{batchId}/confirm", status_code=201)
 async def confirmBatch(batchId: str, request: Request, user: UserContext = Depends(requireActiveSubscription)):
     """Store the user's reviewed table as a project table."""
-    raw = await request.body()
-    if len(raw) > MAX_CONFIRM_BYTES:
+    raw = await _cappedBody(request, MAX_CONFIRM_BYTES)
+    if raw is None:
         _badRequest("This table is too large to save. Please split it into smaller batches.")
     try:
         body = json.loads(raw)

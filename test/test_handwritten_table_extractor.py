@@ -84,6 +84,13 @@ def test_a_refusal_that_is_not_transient_marks_the_page_unreadable():
         read(llm)
 
 
+def test_a_model_error_naming_generate_content_is_not_taken_for_a_rate_limit():
+    llm = FakeLlm([ValueError("400 models/x:generateContent: Request contains an invalid argument.")])
+    with pytest.raises(PageUnreadable):
+        read(llm)
+    assert len(llm.tokens) == 1  # not retried
+
+
 def test_a_transient_fault_is_retried():
     llm = FakeLlm([RuntimeError("503 Service Unavailable"), json.dumps({"rows": []})])
     assert read(llm, ["A"])["rows"] == []
