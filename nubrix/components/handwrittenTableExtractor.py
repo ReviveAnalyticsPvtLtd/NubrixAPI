@@ -44,7 +44,7 @@ def scanSettings() -> dict:
     config = getConfig(os.path.join(os.getcwd(), "config.ini"))
     return {
         "model": config.get("SCANTABLE", "model"),
-        "maxTokens": config.getint("SCANTABLE", "maxTokens", fallback=8192),
+        "maxTokens": config.getint("SCANTABLE", "maxTokens", fallback=16384),
         "maxRetries": config.getint("SCANTABLE", "maxRetries", fallback=2),
         "retryDelay": config.getfloat("SCANTABLE", "retryDelay", fallback=2.0),
         "maxConcurrency": config.getint("SCANTABLE", "maxConcurrency", fallback=5),

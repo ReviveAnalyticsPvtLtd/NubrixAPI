@@ -3304,6 +3304,11 @@ handwrittenTableExtractionPrompt: |
       ("—", "-", "do", "〃") as written.
     - Leave out ruled lines, page numbers, signatures, stamps, and totals written outside the table.
     - Do NOT invent values. If a cell cannot be read, give your best reading and list it as doubtful.
+    - If a value is crossed out and another is written beside or above it, copy only the value that
+      was kept, never both, and list the cell as doubtful.
+    - A row that only adds up the rows above it (Total, Grand total, Sub total) is not a data row:
+      leave it out.
+    - A row crossed out from end to end is cancelled: leave it out.
 
     ## Columns
     - On the first page, read the heading row into "headers": short names as written, in order.
