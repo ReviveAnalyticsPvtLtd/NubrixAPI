@@ -116,6 +116,31 @@ def test_dashes_and_blanks_become_empty_and_amounts_become_numbers():
     assert cells(frame, "Debit") == [None, 125000.5, None]
 
 
+def test_amounts_written_with_a_dash_suffix_or_rs_become_numbers():
+    frame = confirmFrame(["Amount"], [["420/-"], ["Rs. 1,250/-"], ["rs 99"], ["150/="], ["INR 10"]])
+    assert cells(frame, "Amount") == [420.0, 1250.0, 99.0, 150.0, 10.0]
+
+
+def test_ditto_marks_copy_the_value_above_before_typing():
+    import pandas as pd
+    frame = confirmFrame(["Date", "Customer"], [
+        ["01/12/26", "Ramesh"],
+        ['"', '""'],
+        ["〃", "Sunita"],
+        ["-", ",,"],
+        ['"', "Mohan"],
+    ])
+    assert cells(frame, "Date")[:3] == [pd.Timestamp("2026-12-01")] * 3
+    assert pd.isna(cells(frame, "Date")[3])
+    assert cells(frame, "Date")[4] == pd.Timestamp("2026-12-01")
+    assert cells(frame, "Customer") == ["Ramesh", "Ramesh", "Sunita", "Sunita", "Mohan"]
+
+
+def test_a_ditto_mark_with_nothing_above_stays_as_written():
+    frame = confirmFrame(["Note"], [['"'], ["x"]])
+    assert cells(frame, "Note") == ['"', "x"]
+
+
 def test_a_column_with_any_text_keeps_every_value_as_written():
     frame = confirmFrame(["Remarks"], [["1,000"], ["carry fwd"]])
     assert cells(frame, "Remarks") == ["1,000", "carry fwd"]

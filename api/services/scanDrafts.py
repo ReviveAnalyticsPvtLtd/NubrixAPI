@@ -20,7 +20,9 @@ MAX_COLUMNS = 100
 MOSTLY_UNREAD = "We couldn't clearly read most of these pages. Try rescanning them in better light."
 _PLACEHOLDER = "Page {n} could not be read. Rescan it or type its rows in."
 _EMPTY_MARKERS = {"", "—", "–", "-"}
-_NUMBER = re.compile(r"^[-+]?\d[\d,]*(\.\d+)?$")
+# 420/-, Rs. 1,250/=, ₹ 99: the currency before and the "/-" after are how registers write whole rupees
+_NUMBER = re.compile(r"(?:₹|rs\.?|inr)?\s*([-+]?\d[\d,]*(?:\.\d+)?)\s*(?:/-|/=)?", re.IGNORECASE)
+_DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d"}
 _DAY_FIRST = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-](\d{2}|\d{4})")
 
 
@@ -136,15 +138,29 @@ def _isUneditedPlaceholder(row: list[str]) -> bool:
 
 
 def _number(value: str) -> float | None:
-    text = value.replace("₹", "").replace(" ", "")
-    return float(text.replace(",", "")) if _NUMBER.match(text) else None
+    match = _NUMBER.fullmatch(value.strip())
+    return float(match.group(1).replace(",", "")) if match else None
+
+
+def _fillDittos(values: list) -> list:
+    """A ditto mark means the value above it; with nothing written above, the mark is kept as written."""
+    above = None
+    filled = []
+    for v in values:
+        if v is not None and v.strip() in _DITTO and above is not None:
+            v = above
+        filled.append(v)
+        if v is not None:
+            above = v
+    return filled
 
 
 def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
     """The confirmed table before the loaders' usual typing.
 
-    Unedited placeholder rows are dropped. Empty markers ("", "—", "–", "-") become empty. A column whose
-    every remaining value is a number, written with thousands commas or a rupee sign or not, becomes numbers.
+    Unedited placeholder rows are dropped. Empty markers ("", "—", "–", "-") become empty. A ditto mark
+    (", "", '', ,, or 〃) takes the value written above it. A column whose every remaining value is a number,
+    written with thousands commas, a rupee sign or "Rs", or a "/-" after it, becomes numbers.
     A column whose every value is a d/m/y date (03/11/2026, 3-11-26, 15.11.2026) becomes dates read day first,
     as Indian registers write them; the loaders' typing would read 03/11 as 11 March. Any other column keeps
     its text exactly as written.
@@ -153,6 +169,7 @@ def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
     data = [[None if v.strip() in _EMPTY_MARKERS else v for v in row] for row in kept]
     frame = pd.DataFrame(data, columns=columns, dtype=object)
     for column in columns:
+        frame[column] = _fillDittos(list(frame[column]))
         present = [v for v in frame[column] if v is not None]
         numbers = [_number(v) for v in present]
         if present and all(n is not None for n in numbers):
