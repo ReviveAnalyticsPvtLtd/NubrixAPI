@@ -82,6 +82,33 @@ def test_an_unreadable_first_page_hands_the_heading_to_the_next():
     assert store.batches[batchId]["draft"]["rows"] == [[placeholderText(0)], ["b"], ["c"]]
 
 
+def test_a_page_read_mostly_in_doubt_is_shown_as_unread():
+    # a blurred page comes back as guesses with most cells marked; one "rescan page 2" row helps more than a page of them
+    store = FakeStore()
+    batchId = batchWith(store, 3)
+    extractor = FakeExtractor({
+        0: {"headers": ["A", "B"], "rows": [["a", "b"]]},
+        1: {"rows": [["c", "d"], ["e", "f"]], "doubtful": [[0, 0], [0, 1], [1, 1]]},
+        2: {"rows": [["g", "h"]], "doubtful": [[0, 1]]},
+    })
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    draft = store.batches[batchId]["draft"]
+    assert draft["rows"] == [["a", "b"], [placeholderText(1), ""], ["g", "h"]]
+    assert store.pagesOf[batchId][1]["unread"] is True
+    assert store.pagesOf[batchId][2]["unread"] is False
+
+
+def test_a_first_page_read_mostly_in_doubt_hands_the_heading_to_the_next():
+    store = FakeStore()
+    batchId = batchWith(store, 2)
+    extractor = FakeExtractor({
+        0: {"headers": ["A", "B"], "rows": [["?", "?"]], "doubtful": [[0, 0], [0, 1]]},
+        1: {"headers": ["A", "B"], "rows": [["c", "d"]]},
+    })
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    assert store.batches[batchId]["draft"]["rows"] == [[placeholderText(0), ""], ["c", "d"]]
+
+
 def test_mostly_unreadable_pages_fail_the_batch_with_a_reason():
     store = FakeStore()
     batchId = batchWith(store, 3)

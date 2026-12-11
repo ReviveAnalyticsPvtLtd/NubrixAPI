@@ -119,7 +119,7 @@ def _draftPage(page: dict) -> dict:
 
 async def _readPages(store, batchId: str, extractor) -> list[str]:
     """Read the batch's unprocessed pages and return the register's columns ([] when no heading was found)."""
-    from api.services.scanDrafts import pageRows
+    from api.services.scanDrafts import mostlyDoubtful, pageRows
     from nubrix.components.handwrittenTableExtractor import PageUnreadable
 
     pages = await asyncio.to_thread(store.pages, batchId)
@@ -152,6 +152,11 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             return []
         headers = known or read["headers"]
         rows, doubtful = pageRows(read["rows"], len(headers), read["doubtful"]) if headers else ([], [])
+        if mostlyDoubtful(rows, read["doubtful"]):
+            logger.info(f"scan: batch {batchId} page {page['page_index']} was mostly guessed; shown as unread.")
+            await asyncio.to_thread(store.savePage, batchId, page["page_index"], None, True)
+            await progressed()
+            return []
         result = {"rows": rows, "doubtful": doubtful}
         if not known:
             result["headers"] = headers

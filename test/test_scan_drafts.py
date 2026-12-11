@@ -30,6 +30,20 @@ def test_empty_rows_and_non_rows_are_left_out():
     assert rows == [["x", ""]]
 
 
+def test_a_number_written_with_dots_for_thousands_is_marked_doubtful():
+    # "1.000" may be one thousand written with a dot, or a comma that looks like one; stored, it would be 1
+    rows, doubtful = pageRows([["Cash", "1.000"], ["x", "12.400"], ["y", "1.5"], ["z", "15.11.2026"]], 2)
+    assert rows[0] == ["Cash", "1.000"]
+    assert doubtful == [[0, 1], [1, 1]]
+
+
+def test_a_page_with_more_than_half_its_cells_in_doubt_counts_as_mostly_doubtful():
+    rows = [["a", "b"], ["c", "d"]]
+    assert scanDrafts.mostlyDoubtful(rows, [[0, 0], [0, 1], [1, 0]])
+    assert not scanDrafts.mostlyDoubtful(rows, [[0, 0], [0, 1]])
+    assert not scanDrafts.mostlyDoubtful([], [])
+
+
 def page(index, rows=(), doubtful=(), unread=False):
     return {"index": index, "rows": [list(r) for r in rows], "doubtful": [list(d) for d in doubtful], "unread": unread}
 
@@ -134,6 +148,17 @@ def test_ditto_marks_copy_the_value_above_before_typing():
     assert pd.isna(cells(frame, "Date")[3])
     assert cells(frame, "Date")[4] == pd.Timestamp("2026-12-01")
     assert cells(frame, "Customer") == ["Ramesh", "Ramesh", "Sunita", "Sunita", "Mohan"]
+
+
+def test_fractions_written_with_half_quarter_signs_become_numbers():
+    frame = confirmFrame(["Qty"], [["1½"], ["¾"], ["2"], ["Rs 10¼/-"], ["-1½"]])
+    assert cells(frame, "Qty") == [1.5, 0.75, 2.0, 10.25, -1.5]
+
+
+def test_a_double_prime_is_read_as_a_ditto_mark():
+    import pandas as pd
+    frame = confirmFrame(["Date"], [["01/12/26"], ["\u2033"]])
+    assert cells(frame, "Date") == [pd.Timestamp("2026-12-01")] * 2
 
 
 def test_a_ditto_mark_with_nothing_above_stays_as_written():

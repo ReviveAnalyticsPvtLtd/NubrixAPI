@@ -7,7 +7,7 @@ the table the user confirms. No storage, no LLM, so every rule here is tested di
 
 __all__ = [
     "ConfirmRefused", "DraftOutcome", "MAX_ROWS", "MOSTLY_UNREAD",
-    "buildDraft", "confirmFrame", "pageRows", "placeholderText", "validateConfirm",
+    "buildDraft", "confirmFrame", "mostlyDoubtful", "pageRows", "placeholderText", "validateConfirm",
 ]
 
 import re
@@ -20,9 +20,12 @@ MAX_COLUMNS = 100
 MOSTLY_UNREAD = "We couldn't clearly read most of these pages. Try rescanning them in better light."
 _PLACEHOLDER = "Page {n} could not be read. Rescan it or type its rows in."
 _EMPTY_MARKERS = {"", "—", "–", "-"}
-# 420/-, Rs. 1,250/=, ₹ 99: the currency before and the "/-" after are how registers write whole rupees
-_NUMBER = re.compile(r"(?:₹|rs\.?|inr)?\s*([-+]?\d[\d,]*(?:\.\d+)?)\s*(?:/-|/=)?", re.IGNORECASE)
-_DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d"}
+# 420/-, Rs. 1,250/=, ₹ 99, 1½: the currency before and the "/-" after are how registers write whole rupees
+_NUMBER = re.compile(r"(?:₹|rs\.?|inr)?\s*([-+]?)(\d[\d,]*(?:\.\d+)?)?\s*([½¼¾])?\s*(?:/-|/=)?", re.IGNORECASE)
+_FRACTION = {"½": 0.5, "¼": 0.25, "¾": 0.75}
+_DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d", "\u2033"}
+# 1.000 or 12.400: a thousands comma that looks like a dot, or written as one; stored, it would be 1 or 12.4
+_DOTTED_THOUSANDS = re.compile(r"\d{1,3}(?:\.\d{3})+")
 _DAY_FIRST = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-](\d{2}|\d{4})")
 
 
@@ -61,7 +64,17 @@ def pageRows(rawRows, width: int, modelMarks=()) -> tuple[list[list[str]], list[
             row = row + [""] * (width - len(row))
         rows.append(row)
     doubtful.extend([keptAs[r], c] for r, c in modelMarks if r in keptAs and 0 <= c < width)
+    doubtful.extend([r, c] for r, row in enumerate(rows) for c, v in enumerate(row) if _DOTTED_THOUSANDS.fullmatch(v))
     return rows, sorted(map(list, {tuple(d) for d in doubtful}))
+
+
+def mostlyDoubtful(rows: list[list[str]], modelMarks) -> bool:
+    """The model itself doubted more than half the page's cells: it guessed at a page it could not read.
+
+    Only the model's own marks count; a row padded or cut to the register's width is marked by pageRows, not guessed.
+    """
+    marks = {tuple(m) for m in modelMarks or [] if len(m) == 2}
+    return bool(rows) and len(marks) * 2 > sum(len(row) for row in rows)
 
 
 @dataclass
@@ -139,7 +152,10 @@ def _isUneditedPlaceholder(row: list[str]) -> bool:
 
 def _number(value: str) -> float | None:
     match = _NUMBER.fullmatch(value.strip())
-    return float(match.group(1).replace(",", "")) if match else None
+    if not match or not (match.group(2) or match.group(3)):
+        return None
+    number = float((match.group(2) or "0").replace(",", "")) + _FRACTION.get(match.group(3), 0.0)
+    return -number if match.group(1) == "-" else number
 
 
 def _fillDittos(values: list) -> list:
@@ -159,8 +175,8 @@ def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
     """The confirmed table before the loaders' usual typing.
 
     Unedited placeholder rows are dropped. Empty markers ("", "—", "–", "-") become empty. A ditto mark
-    (", "", '', ,, or 〃) takes the value written above it. A column whose every remaining value is a number,
-    written with thousands commas, a rupee sign or "Rs", or a "/-" after it, becomes numbers.
+    (", "", '', ,, 〃 or ″) takes the value written above it. A column whose every remaining value is a number,
+    written with thousands commas, a rupee sign or "Rs", a "/-" after it, or ½ ¼ ¾, becomes numbers.
     A column whose every value is a d/m/y date (03/11/2026, 3-11-26, 15.11.2026) becomes dates read day first,
     as Indian registers write them; the loaders' typing would read 03/11 as 11 March. Any other column keeps
     its text exactly as written.
