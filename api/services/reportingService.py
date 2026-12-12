@@ -24,7 +24,7 @@ from api.commons import updateProjectModifiedAt
 from utils.exceptionHandler import CustomException
 from utils.storedTables import tableReadException
 from concurrent.futures import Future, ThreadPoolExecutor
-from utils.initMethods import fetch_data, scan_data
+from utils.initMethods import fetch_data, scan_data, serializer
 from utils.projectStorage import authHeaders, objectUrl
 from nubrix.utils import readYaml
 from utils.logger import logger
@@ -1063,6 +1063,8 @@ class ReportingService:
                 )
             else:
                 raise CustomException(ValueError("No data source or blend configuration found for this project."), statusCode=400, uiMessage="No data source or blend configuration found.")
+            # ORJSONResponse's own options; the serializer writes Decimal and pandas Timestamp values orjson refuses.
+            response = orjson.loads(orjson.dumps(response, default=serializer, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY))
             response.update({"generatedCode": generatedCode})
             updateProjectModifiedAt(panelChartDetails.projectId)
             return response

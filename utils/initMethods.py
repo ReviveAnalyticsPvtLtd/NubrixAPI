@@ -22,6 +22,7 @@ Public API:
 import pandas as pd
 import numpy as np
 import datetime
+import decimal
 import io
 import math
 import os
@@ -212,6 +213,8 @@ def serializer(obj):
         return str(obj)
     if isinstance(obj, (datetime.datetime, datetime.date)):
         return obj.isoformat()
+    if isinstance(obj, decimal.Decimal):  # Arrow decimal128 columns read back as Decimal
+        return float(obj) if obj.is_finite() else None
     if isinstance(obj, (set, tuple)):
         return list(obj)
     if isinstance(obj, complex):
