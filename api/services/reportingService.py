@@ -499,8 +499,10 @@ class ReportingService:
             elif aggregationMetric == "std":
                 finalResult = result.groupby(xAxis)[yAxis].std().reset_index()
             elif aggregationMetric == "var":
-                # Decimal columns read back as Decimal objects, which pandas var refuses (std and mean accept them).
-                finalResult = pd.to_numeric(result[yAxis]).groupby(result[xAxis]).var().reset_index()
+                # Decimal columns read back as Decimal objects, which pandas var refuses (std and mean accept them);
+                # only object columns are converted, so a date column still fails instead of drawing nanoseconds.
+                values = pd.to_numeric(result[yAxis]) if result[yAxis].dtype == object else result[yAxis]
+                finalResult = values.groupby(result[xAxis]).var().reset_index()
             else:
                 finalResult = result
         else:
