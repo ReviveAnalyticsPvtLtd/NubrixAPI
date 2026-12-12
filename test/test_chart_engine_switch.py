@@ -189,10 +189,11 @@ def test_onFailedChartTellsTheUserInPlainWordsAndKeepsTheDetail(env):
     assert response["codeOutput"] == detail
 
 
-def test_onBusyKeepsItsOwnMessage(env):
+@pytest.mark.parametrize("message", [BUSY_MESSAGE, sqlChartWorkflow._UNEXPECTED_MESSAGE])
+def test_onBusyAndUnexpectedErrorsStayErrors(env, message):
     env.mode("on")
-    env.sql.response = {**SQL_RESPONSE, "finalOutput": {"error": BUSY_MESSAGE}}
-    assert env.chart()["finalOutput"] == {"error": BUSY_MESSAGE}
+    env.sql.response = {**SQL_RESPONSE, "finalOutput": {"error": message}}
+    assert env.chart()["finalOutput"] == {"error": message}
 
 
 def test_onDoubtIsNotAFailure(env):

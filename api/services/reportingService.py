@@ -13,7 +13,7 @@ from api.models import GenerateChartInput, PanelChartDetails, GenerateChartsInPa
 from nubrix.components.llmChainFactory import buildLlmChain
 from nubrix.workflows.reportingToolWorkflow import buildReportingWorkflow
 from nubrix.workflows.parallelReportingToolWorkflow import buildParallelReportingWorkflow
-from nubrix.workflows.sqlChartWorkflow import activeTableNames, buildSqlChartWorkflow
+from nubrix.workflows.sqlChartWorkflow import _UNEXPECTED_MESSAGE, activeTableNames, buildSqlChartWorkflow
 from nubrix.components.chartCompare import compareCharts
 from nubrix.components.chartContract import contractErrors
 from nubrix.components.chartEngineMode import chartEngineMode
@@ -255,6 +255,7 @@ def _submitShadow(*, parallel: bool, projectId: str, userId: str | None, metadat
 
 # What the user is told when a prompt chart fails. The engine's own text stays in codeOutput, the chart_failure line and Langfuse.
 # It is sent as `response`, which the client prints as is; it shows only a fixed line for `error`.
+# Busy and unexpected run errors stay errors: the client's fixed "please try again" fits them.
 CHART_FAILED_MESSAGE = (
     "I couldn't build a chart for that question from this project's data. "
     "Try rephrasing it or naming the columns to use."
@@ -712,7 +713,7 @@ class ReportingService:
                     ),
                 )
             finalOutput = response.get("finalOutput")
-            if mode == "on" and isinstance(finalOutput, dict) and "error" in finalOutput and finalOutput["error"] != BUSY_MESSAGE:
+            if mode == "on" and isinstance(finalOutput, dict) and "error" in finalOutput and finalOutput["error"] not in (BUSY_MESSAGE, _UNEXPECTED_MESSAGE):
                 response = {**response, "finalOutput": {"response": CHART_FAILED_MESSAGE}}
             return response
         except Exception as e:
