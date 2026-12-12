@@ -185,7 +185,7 @@ def test_onFailedChartTellsTheUserInPlainWordsAndKeepsTheDetail(env):
     detail = 'Binder Error: Referenced column "unicorn_colour" not found in FROM clause!'
     env.sql.response = {**SQL_RESPONSE, "finalOutput": {"error": detail}, "codeOutput": detail}
     response = env.chart()
-    assert response["finalOutput"] == {"error": rs.CHART_FAILED_MESSAGE}
+    assert response["finalOutput"] == {"response": rs.CHART_FAILED_MESSAGE}
     assert response["codeOutput"] == detail
 
 
