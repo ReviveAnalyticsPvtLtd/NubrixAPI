@@ -499,7 +499,8 @@ class ReportingService:
             elif aggregationMetric == "std":
                 finalResult = result.groupby(xAxis)[yAxis].std().reset_index()
             elif aggregationMetric == "var":
-                finalResult = result.groupby(xAxis)[yAxis].var().reset_index()
+                # Decimal columns read back as Decimal objects, which pandas var refuses (std and mean accept them).
+                finalResult = pd.to_numeric(result[yAxis]).groupby(result[xAxis]).var().reset_index()
             else:
                 finalResult = result
         else:
