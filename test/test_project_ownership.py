@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 import api.commons as commons
 from api.commons import UserContext
-from api.routers import blends, dashboard, dataLoader, manager, reporting, transformations, utils
+from api.routers import blends, dashboard, dataLoader, manager, reporting, scanBatch, transformations, utils
 
 
 OWNER = UserContext(userId="owner-user", email="owner@test.example", token="owner-token")
@@ -23,6 +23,7 @@ PROJECT_ROUTERS = {
     "/blends": blends,
     "/dashboard": dashboard,
     "/loaders": dataLoader,
+    "/loaders/scanBatch": scanBatch,
     "/projects": manager,
     "/reportingTool": reporting,
     "/transformations": transformations,
@@ -162,7 +163,7 @@ def test_every_project_route_checks_ownership_before_doing_anything(endpoint):
 
 def test_route_inventory_covers_the_known_project_routes():
     # A broken inventory would let the check above pass by finding nothing.
-    assert len(projectRoutes()) == 55
+    assert len(projectRoutes()) == 57
 
 
 @pytest.mark.parametrize("user,status,called", [(OWNER, 200, True), (OTHER, 404, False)])

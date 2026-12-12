@@ -22,6 +22,7 @@ from api.routers import (
     health,
     manager,
     reporting,
+    scanBatch,
     subscriptions,
     tracking,
     transformations,
@@ -162,6 +163,7 @@ app.include_router(authentication.router, prefix = "/auth", tags = ["Authenticat
 app.include_router(health.router)
 app.include_router(manager.router, prefix = "/projects", tags = ["Project Management"])
 app.include_router(dataLoader.router, prefix = "/loaders", tags = ["Data Loader"])
+app.include_router(scanBatch.router, prefix = "/loaders/scanBatch", tags = ["Photo-to-Data"])
 app.include_router(blends.router, prefix = "/blends", tags = ["Blends"])
 app.include_router(reporting.router, prefix = "/reportingTool", tags = ["Reporting Tool"])
 app.include_router(dashboard.router, prefix = "/dashboard", tags = ["Dashboard"])

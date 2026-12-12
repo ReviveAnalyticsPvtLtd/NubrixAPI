@@ -421,10 +421,11 @@ def test_storage_cleanup_paginates_and_removes_in_batches_of_at_most_1000():
         [f"project-1/file-{index:04d}.parquet" for index in range(1001)]
     )
     profiles = Bucket(["user-1.png", "user-1.jpg", "user-2.png"])
+    scans = Bucket(["project-1/batch-1-0-a.jpg", "project-2/batch-2-0-b.jpg"])
 
     class Storage:
         def from_(self, name):
-            return {"AnalyticsHub": analytics, "userProfileImages": profiles}[name]
+            return {"AnalyticsHub": analytics, "userProfileImages": profiles, "ScanPages": scans}[name]
 
     class Client:
         storage = Storage()
@@ -435,9 +436,10 @@ def test_storage_cleanup_paginates_and_removes_in_batches_of_at_most_1000():
 
     result = cleanup.deleteStorage("user-1", ["project-1"])
 
-    assert result == {"objectsDeleted": 1003}
+    assert result == {"objectsDeleted": 1004}
     assert analytics.paths == set()
     assert profiles.paths == {"user-2.png"}
+    assert scans.paths == {"project-2/batch-2-0-b.jpg"}
     assert all(len(batch) <= 1000 for batch in analytics.removeCalls)
 
 
