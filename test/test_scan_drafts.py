@@ -245,3 +245,29 @@ def test_the_draft_gives_repeated_and_blank_headings_names_confirm_accepts():
     draft = buildDraft(["Date", "Receipts", "Amount", "date", "Payments", "Amount", " "], pages).draft
     assert draft["columns"] == ["Date", "Receipts", "Amount", "date 2", "Payments", "Amount 2", "Column 7"]
     validateConfirm({"tableName": "Cash book", "columns": draft["columns"], "rows": draft["rows"]})
+
+
+def _page(blur=None):
+    import fitz
+    import numpy as np
+    doc = fitz.open()
+    page = doc.new_page(width=420, height=595)
+    for i in range(18):
+        page.insert_text((30, 40 + i * 30), f"{i + 1}/12/26   Ramesh   Atta 10kg   2   420   840", fontsize=13)
+    pix = page.get_pixmap(dpi=250, colorspace=fitz.csGRAY)
+    a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width].astype(np.float32)
+    if blur == "defocus":  # three box passes each way: close to a lens out of focus
+        for axis in (0, 1, 0, 1, 0, 1):
+            a = sum(np.roll(a, k, axis=axis) for k in range(-4, 5)) / 9
+    if blur == "smear":
+        a = sum(np.roll(a, k, axis=1) for k in range(-12, 13)) / 25
+    out = np.ascontiguousarray(a.clip(0, 255).astype(np.uint8))
+    return fitz.Pixmap(fitz.csGRAY, out.shape[1], out.shape[0], out.tobytes(), False).tobytes("jpeg")
+
+
+def test_sharpness_tells_a_page_in_focus_from_one_out_of_focus_or_smeared():
+    from api.services.scanDrafts import photoSharpness
+    sharp, defocused, smeared = (photoSharpness(_page(b)) for b in (None, "defocus", "smear"))
+    assert sharp[0] >= 8 and sharp[1] <= 3
+    assert defocused[0] < 8
+    assert smeared[1] > 3

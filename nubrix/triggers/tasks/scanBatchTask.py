@@ -119,6 +119,7 @@ def _draftPage(page: dict) -> dict:
 
 async def _readPages(store, batchId: str, extractor) -> list[str]:
     """Read the batch's unprocessed pages and return the register's columns ([] when no heading was found)."""
+    from api.services import scanDrafts
     from api.services.scanDrafts import mostlyDoubtful, otherRegister, pageRows
     from nubrix.components.handwrittenTableExtractor import PageUnreadable
 
@@ -137,6 +138,16 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
     columns = headed.get("headers", [])
     headingRows = list(headed.get("rows", []))  # the rows of the page that gave the heading: what later pages should look like
     waiting = [p for p in pages if not p["processed"]]
+
+    settings = getattr(extractor, "settings", {})
+
+    def blurred(photo: bytes) -> bool:
+        """Heavy blur makes digits look alike (299 read as 249) without the model doubting them: highlight such a page."""
+        try:
+            weakest, ratio = scanDrafts.photoSharpness(photo)
+        except Exception:  # advisory only: a photo it cannot measure is read as usual
+            return False
+        return weakest < settings.get("blurWeakest", 8.0) or ratio > settings.get("blurRatio", 3.0)
 
     async def readOne(page: dict, known: list[str]) -> list[str]:
         try:
@@ -160,6 +171,9 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             return []
         if known and otherRegister(headingRows, rows):
             logger.info(f"scan: batch {batchId} page {page['page_index']} does not match the heading's columns; all of it highlighted.")
+            doubtful = [[r, c] for r in range(len(rows)) for c in range(len(headers))]
+        elif await asyncio.to_thread(blurred, photo):
+            logger.info(f"scan: batch {batchId} page {page['page_index']} photo is out of focus or smeared; all of it highlighted.")
             doubtful = [[r, c] for r in range(len(rows)) for c in range(len(headers))]
         result = {"rows": rows, "doubtful": doubtful}
         if not known:

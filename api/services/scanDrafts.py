@@ -7,7 +7,7 @@ the table the user confirms. No storage, no LLM, so every rule here is tested di
 
 __all__ = [
     "ConfirmRefused", "DraftOutcome", "MAX_ROWS", "MOSTLY_UNREAD",
-    "buildDraft", "confirmFrame", "mostlyDoubtful", "otherRegister", "pageRows", "placeholderText", "validateConfirm",
+    "buildDraft", "confirmFrame", "mostlyDoubtful", "otherRegister", "photoSharpness", "pageRows", "placeholderText", "validateConfirm",
 ]
 
 import re
@@ -92,6 +92,21 @@ def otherRegister(reference: list[list[str]], rows: list[list[str]]) -> bool:
     pairs = [(a, b) for a, b in zip(_columnKinds(reference), _columnKinds(rows)) if a and b]
     differ = sum(a != b for a, b in pairs)
     return differ >= 2 and differ * 2 >= len(pairs)
+
+
+def photoSharpness(photo: bytes) -> tuple[float, float]:
+    """(weakest, ratio) for a page photo scaled to 1,000 px wide: the 99.5th percentile of the second difference across
+    and down the page, the weaker of the two, and how many times stronger the other is. Ink strokes in focus give
+    sharp steps both ways; a photo out of focus is weak both ways, one smeared by a moving hand weak one way only."""
+    import fitz
+    import numpy as np
+    pix = fitz.Pixmap(fitz.csGRAY, fitz.Pixmap(photo))
+    pix = fitz.Pixmap(pix, 1000, max(1, round(1000 * pix.height / pix.width)), None)
+    a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width].astype(np.float32)
+    across = np.percentile(np.abs(2 * a[1:-1, 1:-1] - a[1:-1, :-2] - a[1:-1, 2:]), 99.5)
+    down = np.percentile(np.abs(2 * a[1:-1, 1:-1] - a[:-2, 1:-1] - a[2:, 1:-1]), 99.5)
+    weakest = float(min(across, down))
+    return weakest, float(max(across, down)) / max(weakest, 1.0)
 
 
 def mostlyDoubtful(rows: list[list[str]], modelMarks) -> bool:

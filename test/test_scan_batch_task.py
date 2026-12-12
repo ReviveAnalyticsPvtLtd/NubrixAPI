@@ -140,6 +140,24 @@ def test_a_page_of_the_same_register_with_dittos_and_blanks_is_not_highlighted()
     assert store.batches[batchId]["draft"]["lowConfidenceCells"] == []
 
 
+def test_a_blurred_photo_has_every_cell_highlighted(monkeypatch):
+    from api.services import scanDrafts
+    store = FakeStore()
+    batchId = batchWith(store, 3)
+    smeared = {"rows": [["4/12/26", "Gopal", "1", "90"]]}
+    monkeypatch.setattr(scanDrafts, "photoSharpness", lambda photo: {b"page-1": (5.0, 1.0), b"page-2": (12.0, 6.0)}.get(photo, (40.0, 1.2)))
+    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: SALES, 1: {"rows": SALES["rows"][:2]}, 2: smeared}))
+    marked = {(c["rowIndex"], c["colIndex"]) for c in store.batches[batchId]["draft"]["lowConfidenceCells"]}
+    assert marked == {(r, c) for r in (3, 4, 5) for c in range(4)}
+
+
+def test_a_photo_the_sharpness_check_cannot_measure_is_read_as_usual():
+    store = FakeStore()
+    batchId = batchWith(store, 2)  # the fake photos are not images
+    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: SALES, 1: {"rows": SALES["rows"][:1]}}))
+    assert store.batches[batchId]["draft"]["lowConfidenceCells"] == []
+
+
 def test_mostly_unreadable_pages_fail_the_batch_with_a_reason():
     store = FakeStore()
     batchId = batchWith(store, 3)

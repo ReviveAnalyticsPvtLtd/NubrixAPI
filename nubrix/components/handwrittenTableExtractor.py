@@ -49,6 +49,8 @@ def scanSettings() -> dict:
         "retryDelay": config.getfloat("SCANTABLE", "retryDelay", fallback=2.0),
         "maxConcurrency": config.getint("SCANTABLE", "maxConcurrency", fallback=5),
         "dailyPageLimit": config.getint("SCANTABLE", "dailyPageLimit", fallback=600),
+        "blurWeakest": config.getfloat("SCANTABLE", "blurWeakest", fallback=8.0),
+        "blurRatio": config.getfloat("SCANTABLE", "blurRatio", fallback=3.0),
     }
 
 
