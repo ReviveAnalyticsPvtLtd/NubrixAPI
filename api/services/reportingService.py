@@ -387,8 +387,10 @@ class ReportingService:
 
         def _polars_agg(lf, x, y, agg):
             import polars as pl
-            expr = getattr(pl.col(y), agg)()
-            return lf.group_by(x).agg(expr.alias(y)).collect()
+            import polars.selectors as cs
+            # Match the eager pandas groupby and the saved widget: NaN is missing, no null group, groups sorted by key.
+            lf = lf.with_columns(cs.float().fill_nan(None)).drop_nulls(x)
+            return lf.group_by(x).agg(getattr(pl.col(y), agg)().alias(y)).sort(x).collect()
 
         single_table = tablesUsed if not isinstance(tablesUsed, list) else None
         use_lazy = _use_lazy(single_table) and not hasFilters and chartType not in ("pivot", "geoMap")
@@ -396,6 +398,11 @@ class ReportingService:
         if use_lazy:
             import polars as pl
             lf = scan_data(projectId, single_table)
+            xType = lf.collect_schema().get(xAxis) if aggregationMetric in _AGG_POLARS else None
+            # pandas groups a categorical X in category order and keeps unused categories, which the LazyFrame cannot see.
+            use_lazy = xType is None or xType.base_type() not in (pl.Categorical, pl.Enum)
+
+        if use_lazy:
             if aggregationMetric in _AGG_POLARS:
                 finalResult = _polars_agg(lf, xAxis, yAxis, _AGG_POLARS[aggregationMetric])
             else:
