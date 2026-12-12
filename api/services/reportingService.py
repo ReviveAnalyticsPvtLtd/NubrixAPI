@@ -253,6 +253,13 @@ def _submitShadow(*, parallel: bool, projectId: str, userId: str | None, metadat
         return None
 
 
+# What the user is told when a prompt chart fails. The engine's own text stays in codeOutput, the chart_failure line and Langfuse.
+CHART_FAILED_MESSAGE = (
+    "I couldn't build a chart for that question from this project's data. "
+    "Try rephrasing it or naming the columns to use."
+)
+
+
 def _failureCard(query: str, errorText: str) -> dict:
     return {
         "finalOutput": {
@@ -703,6 +710,9 @@ class ReportingService:
                         query=chartDetails.inputQuery, pythonOutput=response.get("finalOutput"),
                     ),
                 )
+            finalOutput = response.get("finalOutput")
+            if mode == "on" and isinstance(finalOutput, dict) and "error" in finalOutput and finalOutput["error"] != BUSY_MESSAGE:
+                response = {**response, "finalOutput": {"error": CHART_FAILED_MESSAGE}}
             return response
         except Exception as e:
             exception = CustomException(e)

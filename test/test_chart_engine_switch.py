@@ -180,6 +180,34 @@ def test_onUsesSql(env):
     assert env.executor.futures == []
 
 
+def test_onFailedChartTellsTheUserInPlainWordsAndKeepsTheDetail(env):
+    env.mode("on")
+    detail = 'Binder Error: Referenced column "unicorn_colour" not found in FROM clause!'
+    env.sql.response = {**SQL_RESPONSE, "finalOutput": {"error": detail}, "codeOutput": detail}
+    response = env.chart()
+    assert response["finalOutput"] == {"error": rs.CHART_FAILED_MESSAGE}
+    assert response["codeOutput"] == detail
+
+
+def test_onBusyKeepsItsOwnMessage(env):
+    env.mode("on")
+    env.sql.response = {**SQL_RESPONSE, "finalOutput": {"error": BUSY_MESSAGE}}
+    assert env.chart()["finalOutput"] == {"error": BUSY_MESSAGE}
+
+
+def test_onDoubtIsNotAFailure(env):
+    env.mode("on")
+    env.sql.response = {**SQL_RESPONSE, "finalOutput": {"response": "Which column did you mean?"}}
+    assert env.chart()["finalOutput"] == {"response": "Which column did you mean?"}
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_pythonServedFailureIsUnchanged(env, mode):
+    env.mode(mode)
+    env.python.response = {**PY_RESPONSE, "finalOutput": {"error": "bad"}}
+    assert env.chart()["finalOutput"] == {"error": "bad"}
+
+
 def test_modeIsReadPerRequest(env):
     env.mode("on")
     env.chart()
