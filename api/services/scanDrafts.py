@@ -23,10 +23,11 @@ _EMPTY_MARKERS = {"", "—", "–", "-"}
 # 420/-, Rs. 1,250/=, ₹ 99, 1½: the currency before and the "/-" after are how registers write whole rupees
 _NUMBER = re.compile(r"(?:₹|rs\.?|inr)?\s*([-+]?)(\d[\d,]*(?:\.\d+)?)?\s*([½¼¾])?\s*(?:/-|/=)?", re.IGNORECASE)
 _FRACTION = {"½": 0.5, "¼": 0.25, "¾": 0.75}
-_DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d", "\u2033"}
+_DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d", "\u2033", "do", "do.", "-do-"}  # compared casefolded
 # 1.000, 12.400/-, Rs. 1.25.000: a thousands comma that looks like a dot, or written as one; stored, it would be 1 or 12.4
-_DOTTED_THOUSANDS = re.compile(r"(?:₹|rs\.?|inr)?\s*\d{1,3}(?:\.\d{2})*\.\d{3}\s*(?:/-|/=)?", re.IGNORECASE)
-_DAY_FIRST = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-](\d{2}|\d{4})")
+_DOTTED_THOUSANDS = re.compile(r"(?:₹|rs\.?|inr)?\s*[1-9]\d{0,2}(?:\.\d{2})*\.\d{3}\s*(?:/-|/=)?", re.IGNORECASE)
+_DAY_FIRST = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})")
+_LEADING_ZERO = re.compile(r"0\d+")  # 007, 05: a code or a count written with its zeros, kept as text
 
 
 def placeholderText(pageIndex: int) -> str:
@@ -158,12 +159,24 @@ def _number(value: str) -> float | None:
     return -number if match.group(1) == "-" else number
 
 
+def _dayFirst(value: str):
+    """03/11/26 as 3 November 2026; None when it is not a d/m/y date (31/02/2026, 12/31/26)."""
+    match = _DAY_FIRST.fullmatch(value.strip())
+    if not match:
+        return None
+    day, month, year = (int(part) for part in match.groups())
+    try:
+        return pd.Timestamp(year + 2000 if year < 100 else year, month, day)
+    except ValueError:
+        return None
+
+
 def _fillDittos(values: list) -> list:
     """A ditto mark means the value above it; with nothing written above, the mark is kept as written."""
     above = None
     filled = []
     for v in values:
-        if v is not None and v.strip() in _DITTO and above is not None:
+        if v is not None and v.strip().casefold() in _DITTO and above is not None:
             v = above
         filled.append(v)
         if v is not None:
@@ -176,10 +189,12 @@ def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
 
     Unedited placeholder rows are dropped. Empty markers ("", "—", "–", "-") become empty. A ditto mark
     (", "", '', ,, 〃 or ″) takes the value written above it. A column whose every remaining value is a number,
-    written with thousands commas, a rupee sign or "Rs", a "/-" after it, or ½ ¼ ¾, becomes numbers.
-    A column whose every value is a d/m/y date (03/11/2026, 3-11-26, 15.11.2026) becomes dates read day first,
-    as Indian registers write them; the loaders' typing would read 03/11 as 11 March. Any other column keeps
-    its text exactly as written.
+    written with thousands commas, a rupee sign or "Rs", a "/-" after it, or ½ ¼ ¾, becomes numbers: whole
+    numbers (Int64) when every value is whole. A value written with leading zeros (007)
+    keeps the column text. A column whose every value is a d/m/y date (03/11/2026, 3-11-26, 15.11.2026) becomes
+    dates read day first, as Indian registers write them; one value that is no d/m/y date (31/02/2026, 12/31/26)
+    keeps the column text. Any other column is text (string dtype) exactly as written, so the loaders' typing
+    leaves it alone: it would turn 10:30 into today's date.
     """
     kept = [row for row in rows if not _isUneditedPlaceholder(row)]
     data = [[None if v.strip() in _EMPTY_MARKERS else v for v in row] for row in kept]
@@ -187,12 +202,11 @@ def confirmFrame(columns: list[str], rows: list[list[str]]) -> pd.DataFrame:
     for column in columns:
         frame[column] = _fillDittos(list(frame[column]))
         present = [v for v in frame[column] if v is not None]
-        numbers = [_number(v) for v in present]
-        if present and all(n is not None for n in numbers):
-            frame[column] = [None if v is None else _number(v) for v in frame[column]]
-            frame[column] = pd.to_numeric(frame[column])
-        elif present and all(_DAY_FIRST.fullmatch(v.strip()) for v in present):
-            dates = pd.to_datetime(frame[column], dayfirst=True, format="mixed", errors="coerce")
-            if dates.notna().sum() == len(present):  # 31/02/2026 is not a date: the column stays text
-                frame[column] = dates
+        if present and all(_number(v) is not None for v in present) and not any(_LEADING_ZERO.fullmatch(v.strip()) for v in present):
+            whole = all(_number(v).is_integer() for v in present)
+            frame[column] = pd.Series([None if v is None else _number(v) for v in frame[column]], dtype="Int64" if whole else "float64")
+        elif present and all(_dayFirst(v) is not None for v in present):
+            frame[column] = pd.Series([None if v is None else _dayFirst(v) for v in frame[column]], dtype="datetime64[ns]")
+        else:
+            frame[column] = frame[column].astype("string")
     return frame

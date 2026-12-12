@@ -33,7 +33,7 @@ def test_empty_rows_and_non_rows_are_left_out():
 def test_a_number_written_with_dots_for_thousands_is_marked_doubtful():
     # "1.000" may be one thousand written with a dot, or a comma that looks like one; stored, it would be 1
     rows, doubtful = pageRows([["Cash", "1.000"], ["x", "12.400"], ["y", "1.5"], ["z", "15.11.2026"],
-                               ["a", "6.000/-"], ["b", "Rs. 1.25.000"], ["c", "1.5/-"]], 2)
+                               ["a", "6.000/-"], ["b", "Rs. 1.25.000"], ["c", "1.5/-"], ["d", "0.500"]], 2)
     assert rows[0] == ["Cash", "1.000"]
     assert doubtful == [[0, 1], [1, 1], [4, 1], [5, 1]]
 
@@ -117,7 +117,8 @@ def test_a_payload_that_is_not_an_object_is_refused():
 
 
 def cells(frame, column):
-    return [None if (isinstance(v, float) and math.isnan(v)) else v for v in frame[column].tolist()]
+    import pandas as pd
+    return [None if v is None or (not isinstance(v, str) and pd.isna(v)) else v for v in frame[column].tolist()]
 
 
 def test_dashes_and_blanks_become_empty_and_amounts_become_numbers():
@@ -178,6 +179,40 @@ def test_register_dates_are_read_day_first():
     assert cells(frame, "Date")[:2] == [pd.Timestamp("2026-11-03"), pd.Timestamp("2026-11-15")]
     assert pd.isna(cells(frame, "Date")[2])
     assert cells(frame, "Note")[0] == "03/11/2026 cash"
+
+
+def test_a_date_a_month_first_reading_would_fix_keeps_the_column_text():
+    frame = confirmFrame(["Date"], [["13/01/26"], ["12/31/26"], ["01/12/26"]])
+    assert cells(frame, "Date") == ["13/01/26", "12/31/26", "01/12/26"]
+
+
+def test_codes_written_with_leading_zeros_keep_their_zeros():
+    frame = confirmFrame(["Code", "Qty"], [["007", "05"], ["012", "1"], ["120", "2"]])
+    assert cells(frame, "Code") == ["007", "012", "120"]
+    assert cells(frame, "Qty") == ["05", "1", "2"]
+
+
+def test_whole_numbers_are_stored_as_integers_and_written_decimals_as_decimals():
+    frame = confirmFrame(["Bill No", "Phone", "Rate", "Paid"], [["101", "9876543210", "12.50", "Rs. 1,250/-"],
+                                                               ["102", "-", "8", "Rs. 99"], ["103", "8012345678", "100", "450.00"]])
+    assert str(frame["Paid"].dtype) == "Int64" and cells(frame, "Paid") == [1250, 99, 450]
+    assert str(frame["Bill No"].dtype) == "Int64" and cells(frame, "Bill No") == [101, 102, 103]
+    assert str(frame["Phone"].dtype) == "Int64" and cells(frame, "Phone") == [9876543210, None, 8012345678]
+    assert str(frame["Rate"].dtype) == "float64" and cells(frame, "Rate") == [12.5, 8.0, 100.0]
+
+
+def test_text_columns_are_not_retyped_when_the_table_is_saved():
+    from api.services.dataLoadService import dataLoadService
+    frame = dataLoadService._sanitizeDfForParquet(confirmFrame(
+        ["Time", "Code", "Day"], [["10:30", "007", "12/03"], ["14:05", "012", "15/03"], ["9:00", "-", "2/4"]]))
+    assert cells(frame, "Time") == ["10:30", "14:05", "9:00"]
+    assert cells(frame, "Code") == ["007", "012", None]
+    assert cells(frame, "Day") == ["12/03", "15/03", "2/4"]
+
+
+def test_do_written_under_a_value_is_a_ditto_mark():
+    frame = confirmFrame(["Item"], [["Rice"], ["do."], ["Do"], ["-do-"], ["Dal"], ["DO."]])
+    assert cells(frame, "Item") == ["Rice"] * 4 + ["Dal"] * 2
 
 
 def test_a_date_column_with_an_impossible_date_stays_text():
