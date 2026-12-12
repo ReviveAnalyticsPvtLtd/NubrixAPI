@@ -387,8 +387,10 @@ class ReportingService:
 
         def _polars_agg(lf, x, y, agg):
             import polars as pl
-            expr = getattr(pl.col(y), agg)()
-            return lf.group_by(x).agg(expr.alias(y)).collect()
+            import polars.selectors as cs
+            # Match the eager pandas groupby and the saved widget: NaN is missing, no null group, groups sorted by key.
+            lf = lf.with_columns(cs.float().fill_nan(None)).drop_nulls(x)
+            return lf.group_by(x).agg(getattr(pl.col(y), agg)().alias(y)).sort(x).collect()
 
         single_table = tablesUsed if not isinstance(tablesUsed, list) else None
         use_lazy = _use_lazy(single_table) and not hasFilters and chartType not in ("pivot", "geoMap")
