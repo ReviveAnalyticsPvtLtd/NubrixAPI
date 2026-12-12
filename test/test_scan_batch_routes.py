@@ -498,3 +498,18 @@ def test_status_of_the_callers_batch_needs_no_project_lookup(env, monkeypatch):
             raise AssertionError("status looked the project up")
     monkeypatch.setattr(commons, "client", Down())
     assert env.client.get(f"{URL}/{env.store.add()}/status").status_code == 200
+
+
+def test_an_oversized_body_is_read_to_its_end_so_the_phone_gets_the_answer():
+    import asyncio
+    from api.routers import scanBatch as routes
+    sent = []
+
+    class Streaming:
+        async def stream(self):
+            for _ in range(10):
+                sent.append(1)
+                yield b"x" * 1000
+
+    assert asyncio.run(routes._cappedBody(Streaming(), 2500)) is None
+    assert len(sent) == 10  # not cut off at the third chunk: a client still sending would see its connection reset

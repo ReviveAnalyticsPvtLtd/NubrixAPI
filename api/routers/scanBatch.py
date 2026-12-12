@@ -63,14 +63,22 @@ def _badRequest(message: str):
     raiseHttpException(CustomException(ValueError(message), statusCode=400, uiMessage=message, errorCode="BAD_REQUEST"))
 
 
+_DRAIN_BYTES = 16 * 1024 * 1024  # a phone's full-size photo sent by mistake still gets the "too large" answer
+
+
 async def _cappedBody(request: Request, cap: int) -> bytes | None:
-    """The request body, or None as soon as it passes `cap`, so an oversized body is never held whole."""
-    body = bytearray()
+    """The request body, or None once it passes `cap`, so an oversized body is never held whole. The rest is read
+    and dropped (up to _DRAIN_BYTES): answering before the client finishes sending resets its connection instead."""
+    body, seen = bytearray(), 0
     async for chunk in request.stream():
-        body += chunk
-        if len(body) > cap:
-            return None
-    return bytes(body)
+        seen += len(chunk)
+        if seen > cap:
+            body = None
+            if seen > _DRAIN_BYTES:
+                break
+        else:
+            body += chunk
+    return None if body is None else bytes(body)
 
 
 # Declared before the batch routes, so "open" is never read as a batch id.
