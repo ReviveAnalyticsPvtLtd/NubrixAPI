@@ -398,6 +398,11 @@ class ReportingService:
         if use_lazy:
             import polars as pl
             lf = scan_data(projectId, single_table)
+            xType = lf.collect_schema().get(xAxis) if aggregationMetric in _AGG_POLARS else None
+            # pandas groups a categorical X in category order and keeps unused categories, which the LazyFrame cannot see.
+            use_lazy = xType is None or xType.base_type() not in (pl.Categorical, pl.Enum)
+
+        if use_lazy:
             if aggregationMetric in _AGG_POLARS:
                 finalResult = _polars_agg(lf, xAxis, yAxis, _AGG_POLARS[aggregationMetric])
             else:
