@@ -28,7 +28,7 @@ from utils.initMethods import fetch_data, scan_data
 from utils.projectStorage import authHeaders, objectUrl
 from nubrix.utils import readYaml
 from utils.logger import logger
-from utils.dashboardLock import DashboardBusyError, dashboardConfigLock
+from utils.dashboardLock import DashboardBusyError, dashboardConfigLock, insightsLock
 from api.commons import client
 import httpx
 import redis
@@ -819,12 +819,6 @@ class ReportingService:
             # One mode for the whole batch: the pool threads and every chart use the mode read here.
             mode = chartEngineMode()
             metadata = await self._getProjectMetadata(details.projectId)
-            insightsUrl = self._projectMetadataUrl(details.projectId, "insights.json")
-            try:
-                insights = await self._fetchJson(insightsUrl)
-            except Exception as e:
-                logger.warning(f"Could not fetch insights.json for project {details.projectId}: {e}")
-                insights = {"insights": []}
 
             # Remove any potential duplicate queries while preserving order
             uniqueQueries = list(dict.fromkeys(details.inputQueries))
@@ -947,21 +941,28 @@ class ReportingService:
                     
                 pageDict["widgets"] = cards + otherWidgets
                 dashboardConfig[pageId] = pageDict
-                with io.BytesIO() as buffer:
-                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                    buffer.seek(0)
-                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"}) 
-            
-            # Updating insights.json
-            for insight in insights.get("insights"):
-                if insight.get("query") in uniqueQueries:
-                    insight["isCharted"] = True
-                else:
-                    continue
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(insights, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/insights.json", file = buffer.getvalue(), file_options = {"upsert": "true"})  
+                # Taken before the dashboard upload, so a busy KPI list leaves both files untouched.
+                async with insightsLock(details.projectId):
+                    with io.BytesIO() as buffer:
+                        buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                        buffer.seek(0)
+                        _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"}) 
+
+                    # Mark the charted KPIs on the list as stored now: a regeneration or delete may have changed it
+                    # while the charts ran.
+                    try:
+                        insights = await self._fetchJson(self._projectMetadataUrl(details.projectId, "insights.json"))
+                    except Exception as e:
+                        logger.warning(f"Could not fetch insights.json for project {details.projectId}, charted marks not saved: {e}")
+                        insights = None
+                    if insights is not None:
+                        for insight in insights.get("insights", []):
+                            if insight.get("query") in uniqueQueries:
+                                insight["isCharted"] = True
+                        with io.BytesIO() as buffer:
+                            buffer.write(json.dumps(insights, indent=4).encode("utf-8"))
+                            buffer.seek(0)
+                            self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/insights.json", file = buffer.getvalue(), file_options = {"upsert": "true"})  
             updateProjectModifiedAt(details.projectId)
             return dashboardConfig.get(pageId) 
         except DashboardBusyError:

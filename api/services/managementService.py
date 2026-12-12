@@ -17,6 +17,7 @@ from api.services.credits.creditTrackingCallback import CreditTrackingCallback
 from utils.llmOutputParser import parseModelJsonOutput
 from api.commons import updateProjectModifiedAt
 from utils.exceptionHandler import CustomException
+from utils.dashboardLock import DashboardBusyError, insightsLock
 from utils.storageListing import listProjectFiles, removeProjectFiles
 from api.services.authenticationService import DEFAULT_PROFILE_IMAGE
 from api.services.subscriptions.subscriptionFieldUtils import (
@@ -721,36 +722,39 @@ class ManagementService:
         try:
             rawInsights = self._generateRawInsights(projectId, userId=userId)
 
-            if preserveCharted:
-                try:
-                    existing = self.getInsights(projectId)
-                    chartedItems = [i for i in existing.get("insights", []) if i.get("isCharted")]
-                except Exception:
-                    chartedItems = []
+            with insightsLock(projectId):
+                if preserveCharted:
+                    try:
+                        existing = self.getInsights(projectId)
+                        chartedItems = [i for i in existing.get("insights", []) if i.get("isCharted")]
+                    except Exception:
+                        chartedItems = []
 
-                chartedQueries = {item["query"] for item in chartedItems}
-                freshInsights = [i for i in rawInsights if i["query"] not in chartedQueries]
+                    chartedQueries = {item["query"] for item in chartedItems}
+                    freshInsights = [i for i in rawInsights if i["query"] not in chartedQueries]
 
-                allInsights, counterValue = list(), 1
-                for item in chartedItems:
-                    allInsights.append({"id": counterValue, "query": item["query"], "isCharted": True})
-                    counterValue += 1
-                for item in freshInsights:
-                    allInsights.append({"id": counterValue, "query": item["query"], "isCharted": False})
-                    counterValue += 1
-            else:
-                allInsights, counterValue = list(), 1
-                for item in rawInsights:
-                    allInsights.append({"id": counterValue, "query": item["query"], "isCharted": False})
-                    counterValue += 1
+                    allInsights, counterValue = list(), 1
+                    for item in chartedItems:
+                        allInsights.append({"id": counterValue, "query": item["query"], "isCharted": True})
+                        counterValue += 1
+                    for item in freshInsights:
+                        allInsights.append({"id": counterValue, "query": item["query"], "isCharted": False})
+                        counterValue += 1
+                else:
+                    allInsights, counterValue = list(), 1
+                    for item in rawInsights:
+                        allInsights.append({"id": counterValue, "query": item["query"], "isCharted": False})
+                        counterValue += 1
 
-            insights = {"insights": allInsights}
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(insights, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                self.client.storage.from_("AnalyticsHub").upload(path = f"{projectId}/insights.json", file = buffer.getvalue(), file_options = {"upsert": "true"})    
+                insights = {"insights": allInsights}
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(insights, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    self.client.storage.from_("AnalyticsHub").upload(path = f"{projectId}/insights.json", file = buffer.getvalue(), file_options = {"upsert": "true"})    
             updateProjectModifiedAt(projectId)
             return insights
+        except DashboardBusyError:
+            raise
         except Exception as e:
             logger.error(CustomException(e))
             raise CustomException(e)
