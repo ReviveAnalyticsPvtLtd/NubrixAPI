@@ -47,6 +47,10 @@ import io
 
 _REPORTING_REDIS_POOL: redis.ConnectionPool | None = None
 
+# A Panel table on a large table returns at most this many rows: the most the eager path (under 100k rows) can return.
+# shortcut: the rest are cut without telling the client, upgrade to server-side pages if users need every row.
+PANEL_TABLE_ROW_LIMIT = 100_000
+
 
 def _reporting_redis_pool() -> redis.ConnectionPool:
     global _REPORTING_REDIS_POOL
@@ -398,6 +402,10 @@ class ReportingService:
             lf = scan_data(projectId, single_table)
             if aggregationMetric in _AGG_POLARS:
                 finalResult = _polars_agg(lf, xAxis, yAxis, _AGG_POLARS[aggregationMetric])
+            elif chartType == "table":
+                # A table shows the columns the user picked; the client sends no X or Y for it.
+                selectedColumns = kwargs.get("selectedColumns")
+                finalResult = lf.select(pl.all() if selectedColumns is None else selectedColumns).head(PANEL_TABLE_ROW_LIMIT).collect()
             else:
                 finalResult = lf.select(pl.col(xAxis), pl.col(yAxis)).collect()
             # Build response from Polars DataFrame
@@ -439,7 +447,7 @@ class ReportingService:
                     "data": val,
                 }
             elif chartType == "table":
-                cols = kwargs.get("selectedColumns") or finalResult.columns
+                cols = finalResult.columns if kwargs.get("selectedColumns") is None else kwargs.get("selectedColumns")
                 tableData = finalResult.select(cols).to_dicts()
                 return {
                     "chartType": "table",
