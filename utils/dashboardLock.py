@@ -1,14 +1,15 @@
 """
 dashboardLock.py
 
-One writer at a time for a project's dashboardConfig.json, across every API process and replica.
+One writer at a time for a project's dashboardConfig.json, and one for its KPI list insights.json, across every API
+process and replica.
 
-Each dashboard write reads the whole file, changes it and uploads it whole, so two overlapping writes lose one.
-A writer holds this lock from its read to its upload. Work that takes long (widget re-runs, chart generation)
-stays outside it.
+Each write reads the whole file, changes it and uploads it whole, so two overlapping writes lose one.
+A writer holds the file's lock from its read to its upload. Work that takes long (widget re-runs, chart generation,
+KPI generation) stays outside it. A path that holds both takes dashboardConfigLock first, then insightsLock.
 """
 
-__all__ = ["DashboardBusyError", "dashboardConfigLock"]
+__all__ = ["DashboardBusyError", "dashboardConfigLock", "insightsLock"]
 
 import asyncio
 import os
@@ -30,8 +31,8 @@ _client = None
 class DashboardBusyError(CustomException):
     """The lock stayed held for the whole wait, or Redis could not be reached. Nothing was written."""
 
-    def __init__(self, error: Exception) -> None:
-        super().__init__(error, statusCode=503, uiMessage=BUSY_MESSAGE)
+    def __init__(self, error: Exception, uiMessage: str = BUSY_MESSAGE) -> None:
+        super().__init__(error, statusCode=503, uiMessage=uiMessage)
 
 
 def _redis() -> redis.Redis:
@@ -51,29 +52,40 @@ def _redis() -> redis.Redis:
 class dashboardConfigLock:
     """Hold the project's dashboard lock for a `with` or `async with` block; raise DashboardBusyError when it can't."""
 
+    _key = "dashboardConfig"
+    _busyMessage = BUSY_MESSAGE
+
     def __init__(self, projectId: str) -> None:
         self._projectId = projectId
         # Not thread-local: `async with` takes and gives back the lock on worker threads that may differ.
-        self._lock = _redis().lock(f"dashboardConfig:{projectId}", timeout=HOLD_SECONDS,
+        self._lock = _redis().lock(f"{self._key}:{projectId}", timeout=HOLD_SECONDS,
                                    blocking_timeout=WAIT_SECONDS, thread_local=False)
 
     def __enter__(self) -> None:
         try:
             acquired = self._lock.acquire()
         except RedisError as error:
-            raise DashboardBusyError(error) from error
+            raise DashboardBusyError(error, self._busyMessage) from error
         if not acquired:
-            raise DashboardBusyError(TimeoutError(f"Dashboard of project {self._projectId} stayed locked for {WAIT_SECONDS} s"))
+            raise DashboardBusyError(TimeoutError(f"{self._key} of project {self._projectId} stayed locked for {WAIT_SECONDS} s"),
+                                     self._busyMessage)
 
     def __exit__(self, *_) -> None:
         try:
             self._lock.release()
         except (LockError, RedisError) as error:
             # The write is done. A lock that ran out first means another writer may have overlapped this one.
-            logger.warning(f"Dashboard lock of project {self._projectId} was not released cleanly: {type(error).__name__}")
+            logger.warning(f"{self._key} lock of project {self._projectId} was not released cleanly: {type(error).__name__}")
 
     async def __aenter__(self) -> None:
         await asyncio.to_thread(self.__enter__)
 
     async def __aexit__(self, *_) -> None:
         await asyncio.to_thread(self.__exit__)
+
+
+class insightsLock(dashboardConfigLock):
+    """The same lock for the project's KPI list insights.json. Taken after dashboardConfigLock when a path holds both."""
+
+    _key = "insights"
+    _busyMessage = "These KPIs are being saved. Please try again in a moment."
