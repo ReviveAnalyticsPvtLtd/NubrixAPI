@@ -34,7 +34,11 @@ def plain(value):
 @pytest.fixture
 def panel(monkeypatch):
     size = {"size_class": "large"}
-    monkeypatch.setattr("api.services.reportingService.fetch_data", lambda projectId, tableName: TABLE.to_pandas())
+    def fetchData(projectId, tableName):
+        assert size["size_class"] == "small", "a large table must take the lazy path"
+        return TABLE.to_pandas()
+
+    monkeypatch.setattr("api.services.reportingService.fetch_data", fetchData)
     monkeypatch.setattr("api.services.reportingService.scan_data", lambda projectId, tableName: pl.from_arrow(TABLE).lazy())
     monkeypatch.setattr("utils.initMethods.classify_table_size", lambda *_: size)
     monkeypatch.setattr("api.services.reportingService.updateProjectModifiedAt", lambda *_: None)
@@ -78,6 +82,7 @@ def test_aLargeTableMatchesTheSmallTableAndTheSavedWidget(panel, capsys, yAxis, 
     assert plain(large["data"]) == plain(small["data"]) == plain(saved["data"])
 
 
-@pytest.mark.parametrize("chartType", ["line", "pie", "doughnut", "radar", "polarArea", "card"])
+@pytest.mark.parametrize("chartType", ["line", "pie", "doughnut", "radar", "polarArea", "scatter", "card"])
 def test_everyGroupedChartTypeMatchesTheSmallTable(panel, chartType):
-    assert plain(panel(chartType, "price", "sum")["data"]) == plain(panel(chartType, "price", "sum", sizeClass="small")["data"])
+    # Only Basic sums "whole" to 5, so a card that picked any other first group would fail.
+    assert plain(panel(chartType, "whole", "sum")["data"]) == plain(panel(chartType, "whole", "sum", sizeClass="small")["data"])
