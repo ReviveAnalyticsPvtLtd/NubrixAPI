@@ -238,3 +238,10 @@ def test_the_models_doubtful_cells_follow_their_rows_past_dropped_blank_rows():
 def test_doubtful_cells_are_listed_once_in_order():
     _, doubtful = pageRows([["a"]], 2, [[0, 1], [0, 0]])
     assert doubtful == [[0, 0], [0, 1]]
+
+
+def test_the_draft_gives_repeated_and_blank_headings_names_confirm_accepts():
+    pages = [{"index": 0, "rows": [["1/12/26", "Sales", "3698", "1/12/26", "Rent", "100", "x"]], "doubtful": []}]
+    draft = buildDraft(["Date", "Receipts", "Amount", "date", "Payments", "Amount", " "], pages).draft
+    assert draft["columns"] == ["Date", "Receipts", "Amount", "date 2", "Payments", "Amount 2", "Column 7"]
+    validateConfirm({"tableName": "Cash book", "columns": draft["columns"], "rows": draft["rows"]})

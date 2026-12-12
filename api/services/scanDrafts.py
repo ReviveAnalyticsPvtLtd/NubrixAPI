@@ -113,7 +113,21 @@ def buildDraft(columns: list[str], pages: list[dict]) -> DraftOutcome:
             provenance.append({"rowIndex": len(rows), "pageIndex": p["index"]})
             rows.append(row)
         marks.extend({"rowIndex": start + r, "colIndex": c} for r, c in p.get("doubtful") or [])
-    return DraftOutcome("ready", draft={"columns": list(columns), "rows": rows, "provenance": provenance, "lowConfidenceCells": marks})
+    return DraftOutcome("ready", draft={"columns": _uniqueNames(columns), "rows": rows, "provenance": provenance, "lowConfidenceCells": marks})
+
+
+def _uniqueNames(columns: list[str]) -> list[str]:
+    """Headings confirm accepts: a blank one becomes "Column 7", a repeated one "Amount 2" (a cash book's two sides)."""
+    names, seen = [], set()
+    for i, column in enumerate(columns):
+        name = column.strip() or f"Column {i + 1}"
+        base, n = name, 1
+        while name.lower() in seen:
+            n += 1
+            name = f"{base} {n}"
+        seen.add(name.lower())
+        names.append(name)
+    return names
 
 
 class ConfirmRefused(ValueError):
