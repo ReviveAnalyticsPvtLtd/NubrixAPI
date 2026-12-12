@@ -1,6 +1,8 @@
 """Reading a batch, the watchdog, retention and KPIs after a confirm (handoff rev 2, §3.3, §5, §6)."""
+import asyncio
 import base64
 from datetime import timedelta
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -280,17 +282,25 @@ def test_two_deliveries_of_one_batch_read_it_once():
     assert extractor.calls == [(0, None)]
 
 
-def test_progress_is_recorded_at_most_every_thirty_seconds(monkeypatch):
+def test_progress_is_recorded_while_one_slow_page_is_read_and_stops_after(monkeypatch):
+    class Slow(FakeExtractor):
+        async def readPage(self, b64Image, columns=None):
+            await asyncio.sleep(0.3)  # a dense page: minutes in real life, longer than the watchdog waits
+            return await super().readPage(b64Image, columns)
+
     store = FakeStore()
-    store.touch = Mock()
-    batchId = batchWith(store, 3)
-    extractor = FakeExtractor({0: {"headers": ["A"], "rows": [["a"]]}, 1: {"rows": [["b"]]}, 2: {"rows": [["c"]]}})
-    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
-    store.touch.assert_not_called()  # three quick pages: the claim's own time is fresh enough
-    monkeypatch.setattr(scanBatchTask, "_PROGRESS_EVERY", timedelta(0))
-    batchId = batchWith(store, 3)
-    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
-    assert store.touch.call_count == 3
+    store.touch = Mock(side_effect=[RuntimeError("database hiccup")] + [None] * 100)  # a missed beat does not stop the read
+    batchId = batchWith(store, 1)
+    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: {"headers": ["A"], "rows": [["a"]]}}))
+    store.touch.assert_not_called()  # a quick page: the claim's own time is fresh enough
+    monkeypatch.setattr(scanBatchTask, "_PROGRESS_EVERY", timedelta(seconds=0.05))
+    batchId = batchWith(store, 1)
+    scanBatchTask.processBatch(FakeTask(), batchId, store, Slow({0: {"headers": ["A"], "rows": [["a"]]}}))
+    assert store.get(batchId)["state"] == "ready"
+    beats = store.touch.call_count
+    assert beats >= 3  # recorded during the one page, the failed beat included
+    time.sleep(0.2)
+    assert store.touch.call_count == beats  # and not after the read ended
 
 
 def test_maintenance_removes_old_batches_and_their_photos():

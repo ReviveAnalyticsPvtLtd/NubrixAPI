@@ -40,7 +40,7 @@ SERVICE_DOWN = "We couldn't reach the reading service. Please try again."
 STUCK = "We couldn't finish reading this batch. Please try again."
 _SERVICE_RETRIES, _SERVICE_RETRY_SECONDS = 3, 60
 _HEADER_TRIES = 3
-_STALLED_AFTER = timedelta(minutes=3)  # a live reader records progress at least every _PROGRESS_EVERY
+_STALLED_AFTER = timedelta(minutes=3)  # a live reader records progress every _PROGRESS_EVERY, even inside one slow page
 _PROGRESS_EVERY = timedelta(seconds=30)
 _CONFIRM_STUCK_AFTER = timedelta(minutes=15)  # a confirm writes the table and its metadata, which can take minutes
 _MAX_ATTEMPTS = 3
@@ -87,7 +87,7 @@ def processBatch(task, batchId: str, store=None, extractor=None) -> None:
         return
     extractor = extractor or _extractor(row["project_id"], row["user_id"])
     try:
-        columns = asyncio.run(_readPages(store, batchId, extractor))
+        columns = asyncio.run(_whileRecordingProgress(store, batchId, _readPages(store, batchId, extractor)))
         pages = [_draftPage(p) for p in store.pages(batchId)]
     except Retry:
         raise
@@ -117,6 +117,24 @@ def _draftPage(page: dict) -> dict:
             "rows": result.get("rows") or [], "doubtful": result.get("doubtful") or []}
 
 
+async def _whileRecordingProgress(store, batchId: str, work):
+    """Run work, recording progress every _PROGRESS_EVERY so the watchdog sees the reader is alive: one dense page
+    and a retry can take longer than _STALLED_AFTER (real photos took up to 113 s a read)."""
+    async def beat() -> None:
+        while True:
+            await asyncio.sleep(_PROGRESS_EVERY.total_seconds())
+            try:
+                await asyncio.to_thread(store.touch, batchId)
+            except Exception as e:  # a missed beat is retried on the next one; the read goes on
+                logger.warning(f"scan: batch {batchId} progress was not recorded ({type(e).__name__}).")
+
+    heartbeat = asyncio.create_task(beat())
+    try:
+        return await work
+    finally:
+        heartbeat.cancel()
+
+
 async def _readPages(store, batchId: str, extractor) -> list[str]:
     """Read the batch's unprocessed pages and return the register's columns ([] when no heading was found)."""
     from api.services import scanDrafts
@@ -126,13 +144,6 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
     pages = await asyncio.to_thread(store.pages, batchId)
     if not pages:
         raise _BatchGone()
-    lastProgress = [_now()]
-
-    async def progressed() -> None:
-        # at most one write per _PROGRESS_EVERY, not one per page; enough for the watchdog to see the reader is alive
-        if _now() - lastProgress[0] >= _PROGRESS_EVERY:
-            lastProgress[0] = _now()
-            await asyncio.to_thread(store.touch, batchId)
 
     headed = next((p["page_result"] for p in pages if p.get("page_result") and p["page_result"].get("headers")), {})
     columns = headed.get("headers", [])
@@ -160,14 +171,12 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             read = await extractor.readPage(base64.b64encode(photo).decode("ascii"), known or None)
         except PageUnreadable:
             await asyncio.to_thread(store.savePage, batchId, page["page_index"], None, True)
-            await progressed()
             return []
         headers = known or read["headers"]
         rows, doubtful = pageRows(read["rows"], len(headers), read["doubtful"]) if headers else ([], [])
         if mostlyDoubtful(rows, read["doubtful"]) or (known and not rows):
             logger.info(f"scan: batch {batchId} page {page['page_index']} was mostly guessed or had no rows; shown as unread.")
             await asyncio.to_thread(store.savePage, batchId, page["page_index"], None, True)
-            await progressed()
             return []
         if known and otherRegister(headingRows, rows):
             logger.info(f"scan: batch {batchId} page {page['page_index']} does not match the heading's columns; all of it highlighted.")
@@ -180,7 +189,6 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             result["headers"] = headers
             headingRows[:] = rows
         await asyncio.to_thread(store.savePage, batchId, page["page_index"], result, False)
-        await progressed()
         return headers
 
     tries = 0
