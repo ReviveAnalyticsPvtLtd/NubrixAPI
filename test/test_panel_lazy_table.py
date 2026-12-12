@@ -53,7 +53,7 @@ def test_aLargeTableWithNoSelectionShowsEveryColumn(panel):
     assert response["data"][2] == {"plan": "Basic", "whole": 3, "other": 30}
 
 
-@pytest.mark.parametrize("selectedColumns", [["other", "plan"], None])
+@pytest.mark.parametrize("selectedColumns", [["other", "plan"], None, []])
 def test_aLargeTableMatchesTheSmallTableAndTheSavedWidget(panel, capsys, selectedColumns):
     large = panel(selectedColumns)
     small = panel(selectedColumns, sizeClass="small")

@@ -400,7 +400,8 @@ class ReportingService:
                 finalResult = _polars_agg(lf, xAxis, yAxis, _AGG_POLARS[aggregationMetric])
             elif chartType == "table":
                 # A table shows the columns the user picked; the client sends no X or Y for it.
-                finalResult = lf.select(kwargs.get("selectedColumns") or pl.all()).collect()
+                selectedColumns = kwargs.get("selectedColumns")
+                finalResult = lf.select(pl.all() if selectedColumns is None else selectedColumns).collect()
             else:
                 finalResult = lf.select(pl.col(xAxis), pl.col(yAxis)).collect()
             # Build response from Polars DataFrame
@@ -442,7 +443,7 @@ class ReportingService:
                     "data": val,
                 }
             elif chartType == "table":
-                cols = kwargs.get("selectedColumns") or finalResult.columns
+                cols = finalResult.columns if kwargs.get("selectedColumns") is None else kwargs.get("selectedColumns")
                 tableData = finalResult.select(cols).to_dicts()
                 return {
                     "chartType": "table",
