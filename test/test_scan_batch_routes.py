@@ -146,8 +146,8 @@ def test_a_page_index_outside_0_to_149_is_refused(env, index):
 PNG = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 4), False).tobytes("png")
 
 
-@pytest.mark.parametrize("data", [b"not an image", JPEG[:20], PNG, b"", None, JPEG + b"\0" * serviceModule.MAX_PAGE_BYTES],
-                         ids=["junk", "truncated", "png", "empty", "missing", "oversized"])
+@pytest.mark.parametrize("data", [b"not an image", JPEG[:20], JPEG[:-2], JPEG[:-12], PNG, b"", None, JPEG + b"\0" * serviceModule.MAX_PAGE_BYTES],
+                         ids=["junk", "truncated", "no-end-marker", "cut-short", "png", "empty", "missing", "oversized"])
 def test_a_missing_unreadable_or_oversized_photo_is_refused(env, data):
     refused(upload(env, env.store.add(), 0, data), 400, "BAD_REQUEST")
 

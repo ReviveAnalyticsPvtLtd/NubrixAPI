@@ -7,7 +7,7 @@ the table the user confirms. No storage, no LLM, so every rule here is tested di
 
 __all__ = [
     "ConfirmRefused", "DraftOutcome", "MAX_ROWS", "MOSTLY_UNREAD",
-    "buildDraft", "confirmFrame", "mostlyDoubtful", "pageRows", "placeholderText", "validateConfirm",
+    "buildDraft", "confirmFrame", "mostlyDoubtful", "otherRegister", "pageRows", "placeholderText", "validateConfirm",
 ]
 
 import re
@@ -67,6 +67,31 @@ def pageRows(rawRows, width: int, modelMarks=()) -> tuple[list[list[str]], list[
     doubtful.extend([keptAs[r], c] for r, c in modelMarks if r in keptAs and 0 <= c < width)
     doubtful.extend([r, c] for r, row in enumerate(rows) for c, v in enumerate(row) if _DOTTED_THOUSANDS.fullmatch(v))
     return rows, sorted(map(list, {tuple(d) for d in doubtful}))
+
+
+def _kind(value: str):
+    v = value.strip()
+    if v in _EMPTY_MARKERS or v.casefold() in _DITTO:
+        return None
+    return "number" if _number(v) is not None else "date" if _dayFirst(v) is not None else "text"
+
+
+def _columnKinds(rows: list[list[str]]) -> list:
+    """Per column, the kind (number, date, text) of at least 70% of its written values; None when mixed or empty."""
+    kinds = []
+    for c in range(max((len(r) for r in rows), default=0)):
+        seen = [k for k in (_kind(r[c]) for r in rows if c < len(r)) if k]
+        top = max(set(seen), key=seen.count) if seen else None
+        kinds.append(top if top and seen.count(top) >= 0.7 * len(seen) else None)
+    return kinds
+
+
+def otherRegister(reference: list[list[str]], rows: list[list[str]]) -> bool:
+    """True when at least half of the columns both pages fill hold another kind of value than on the page that gave
+    the heading (names under Date, numbers under Item): a page of another register read against these columns."""
+    pairs = [(a, b) for a, b in zip(_columnKinds(reference), _columnKinds(rows)) if a and b]
+    differ = sum(a != b for a, b in pairs)
+    return differ >= 2 and differ * 2 >= len(pairs)
 
 
 def mostlyDoubtful(rows: list[list[str]], modelMarks) -> bool:

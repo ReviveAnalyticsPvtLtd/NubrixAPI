@@ -109,6 +109,37 @@ def test_a_first_page_read_mostly_in_doubt_hands_the_heading_to_the_next():
     assert store.batches[batchId]["draft"]["rows"] == [[placeholderText(0), ""], ["c", "d"]]
 
 
+def test_a_later_page_with_no_rows_is_shown_as_unread():
+    store = FakeStore()
+    batchId = batchWith(store, 3)
+    extractor = FakeExtractor({0: {"headers": ["Date", "Amount"], "rows": [["1/11", "10"]]}, 1: {"rows": []}, 2: {"rows": [["2/11", "20"]]}})
+    scanBatchTask.processBatch(FakeTask(), batchId, store, extractor)
+    draft = store.batches[batchId]["draft"]
+    assert draft["rows"] == [["1/11", "10"], [placeholderText(1), ""], ["2/11", "20"]]
+
+
+SALES = {"headers": ["Date", "Customer", "Qty", "Amount"],
+         "rows": [["1/12/26", "Ramesh", "2", "420"], ["2/12/26", "Sunita", "1", "145"], ["2/12/26", "Anil", "3", "66"]]}
+
+
+def test_a_page_whose_columns_hold_other_kinds_of_values_is_highlighted_whole():
+    store = FakeStore()
+    batchId = batchWith(store, 2)
+    wages = {"rows": [["Zoya", "28", "450", "12600"], ["Mohan", "21", "-", "8400"], ["Arjun", "21", "450", "9450"]]}
+    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: SALES, 1: wages}))
+    draft = store.batches[batchId]["draft"]
+    marked = {(c["rowIndex"], c["colIndex"]) for c in draft["lowConfidenceCells"]}
+    assert marked == {(r, c) for r in (3, 4, 5) for c in range(4)}
+
+
+def test_a_page_of_the_same_register_with_dittos_and_blanks_is_not_highlighted():
+    store = FakeStore()
+    batchId = batchWith(store, 2)
+    more = {"rows": [['"', "Mohan", "1", "Rs. 1,250/-"], ["3/12/26", '"', "", "99"], ["", "Gopal", "2", ""]]}
+    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: SALES, 1: more}))
+    assert store.batches[batchId]["draft"]["lowConfidenceCells"] == []
+
+
 def test_mostly_unreadable_pages_fail_the_batch_with_a_reason():
     store = FakeStore()
     batchId = batchWith(store, 3)

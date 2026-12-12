@@ -42,20 +42,23 @@ def _now() -> str:
 
 
 def _jpegSize(data: bytes) -> tuple[int, int] | None:
-    """(width, height) from a JPEG's frame header, without decoding it; None when it is not a JPEG."""
+    """(width, height) from a whole JPEG's frame header, without decoding it; None when it is not a JPEG, or one
+    cut short (no end marker after its image data: the photo stopped uploading and its last rows are missing)."""
     if not data.startswith(b"\xff\xd8"):
         return None
-    i = 2
-    while i + 9 <= len(data):
+    i, size = 2, None
+    while i + 4 <= len(data):
         if data[i] != 0xFF:
             return None
         marker = data[i + 1]
         if marker == 0xFF:
             i += 1
             continue
+        if marker == 0xDA:  # image data: an end marker can only appear in it as the real end
+            return size if size and data.find(b"\xff\xd9", i) != -1 else None
         length = int.from_bytes(data[i + 2:i + 4], "big")
-        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC) and i + 9 <= len(data):
+            size = int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
         i += 2 + length
     return None
 

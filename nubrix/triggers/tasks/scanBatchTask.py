@@ -119,7 +119,7 @@ def _draftPage(page: dict) -> dict:
 
 async def _readPages(store, batchId: str, extractor) -> list[str]:
     """Read the batch's unprocessed pages and return the register's columns ([] when no heading was found)."""
-    from api.services.scanDrafts import mostlyDoubtful, pageRows
+    from api.services.scanDrafts import mostlyDoubtful, otherRegister, pageRows
     from nubrix.components.handwrittenTableExtractor import PageUnreadable
 
     pages = await asyncio.to_thread(store.pages, batchId)
@@ -133,8 +133,9 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             lastProgress[0] = _now()
             await asyncio.to_thread(store.touch, batchId)
 
-    columns = next((p["page_result"]["headers"] for p in pages
-                    if p.get("page_result") and p["page_result"].get("headers")), [])
+    headed = next((p["page_result"] for p in pages if p.get("page_result") and p["page_result"].get("headers")), {})
+    columns = headed.get("headers", [])
+    headingRows = list(headed.get("rows", []))  # the rows of the page that gave the heading: what later pages should look like
     waiting = [p for p in pages if not p["processed"]]
 
     async def readOne(page: dict, known: list[str]) -> list[str]:
@@ -152,14 +153,18 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             return []
         headers = known or read["headers"]
         rows, doubtful = pageRows(read["rows"], len(headers), read["doubtful"]) if headers else ([], [])
-        if mostlyDoubtful(rows, read["doubtful"]):
-            logger.info(f"scan: batch {batchId} page {page['page_index']} was mostly guessed; shown as unread.")
+        if mostlyDoubtful(rows, read["doubtful"]) or (known and not rows):
+            logger.info(f"scan: batch {batchId} page {page['page_index']} was mostly guessed or had no rows; shown as unread.")
             await asyncio.to_thread(store.savePage, batchId, page["page_index"], None, True)
             await progressed()
             return []
+        if known and otherRegister(headingRows, rows):
+            logger.info(f"scan: batch {batchId} page {page['page_index']} does not match the heading's columns; all of it highlighted.")
+            doubtful = [[r, c] for r in range(len(rows)) for c in range(len(headers))]
         result = {"rows": rows, "doubtful": doubtful}
         if not known:
             result["headers"] = headers
+            headingRows[:] = rows
         await asyncio.to_thread(store.savePage, batchId, page["page_index"], result, False)
         await progressed()
         return headers
