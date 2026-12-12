@@ -24,7 +24,7 @@ from api.commons import updateProjectModifiedAt
 from utils.exceptionHandler import CustomException
 from utils.storedTables import tableReadException
 from concurrent.futures import Future, ThreadPoolExecutor
-from utils.initMethods import fetch_data, scan_data
+from utils.initMethods import fetch_data, scan_data, serializer
 from utils.projectStorage import authHeaders, objectUrl
 from nubrix.utils import readYaml
 from utils.logger import logger
@@ -499,7 +499,10 @@ class ReportingService:
             elif aggregationMetric == "std":
                 finalResult = result.groupby(xAxis)[yAxis].std().reset_index()
             elif aggregationMetric == "var":
-                finalResult = result.groupby(xAxis)[yAxis].var().reset_index()
+                # Decimal columns read back as Decimal objects, which pandas var refuses (std and mean accept them);
+                # only object columns are converted, so a date column still fails instead of drawing nanoseconds.
+                values = pd.to_numeric(result[yAxis]) if result[yAxis].dtype == object else result[yAxis]
+                finalResult = values.groupby(result[xAxis]).var().reset_index()
             else:
                 finalResult = result
         else:
@@ -1063,6 +1066,8 @@ class ReportingService:
                 )
             else:
                 raise CustomException(ValueError("No data source or blend configuration found for this project."), statusCode=400, uiMessage="No data source or blend configuration found.")
+            # ORJSONResponse's own options; the serializer writes Decimal and pandas Timestamp values orjson refuses.
+            response = orjson.loads(orjson.dumps(response, default=serializer, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY))
             response.update({"generatedCode": generatedCode})
             updateProjectModifiedAt(panelChartDetails.projectId)
             return response

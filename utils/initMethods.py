@@ -22,6 +22,7 @@ Public API:
 import pandas as pd
 import numpy as np
 import datetime
+import decimal
 import io
 import math
 import os
@@ -210,8 +211,12 @@ def serializer(obj):
     # Datetime / structural
     if isinstance(obj, (pa.TimestampScalar, pa.DurationScalar)):
         return str(obj)
+    if obj is pd.NaT:  # a missing timestamp; NaT is a datetime, so it would print as the text "NaT"
+        return None
     if isinstance(obj, (datetime.datetime, datetime.date)):
         return obj.isoformat()
+    if isinstance(obj, decimal.Decimal):  # Arrow decimal128 columns read back as Decimal
+        return float(obj) if obj.is_finite() else None
     if isinstance(obj, (set, tuple)):
         return list(obj)
     if isinstance(obj, complex):
