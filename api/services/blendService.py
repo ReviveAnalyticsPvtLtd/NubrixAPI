@@ -22,6 +22,28 @@ from api.models import (
 import json
 import io
 
+_CATEGORICAL_PREFIXES = ("bool", "string", "large_string", "utf8", "large_utf8", "dictionary<")
+_DATETIME_PREFIXES = ("timestamp", "date")
+_NUMERICAL_PREFIXES = ("int", "uint", "float", "double", "halffloat", "decimal")
+
+
+def columnKind(typeName: object) -> str | None:
+    """The Panel list a metadata column type belongs in: numerical, categorical, datetime, or None for none.
+
+    metadata.json holds the older pandas names (float64, object, datetime64[ns]) or, for tables stored as Parquet,
+    the Arrow names tableInfo reports (double, timestamp[us, tz=UTC], date32[day], decimal128(10, 2)), as the
+    metadata model copied them; so families are matched by prefix and case is ignored.
+    """
+    name = str(typeName or "").strip().lower()
+    if name in ("object", "category") or name.startswith(_CATEGORICAL_PREFIXES):
+        return "categorical"
+    if name.startswith(_DATETIME_PREFIXES):
+        return "datetime"
+    if name.startswith(_NUMERICAL_PREFIXES):
+        return "numerical"
+    return None
+
+
 class BlendService:
     """
     Service class for managing data blending operations.
@@ -204,22 +226,21 @@ class BlendService:
                 allFields = resultColumns
             else:
                 pass
-            numericals = ["int64", "float64", "float32", "int32"]
-            categoricals = ["bool", "category", "object", "string"]
-            datetimeTypes = ["datetime64[ns]", "datetime64[ns, tz]"]
-            numericalColumns, categoricalColumns, datetimeColumns = list(), list(), list()
+            columns = {"numerical": [], "categorical": [], "datetime": []}
+            leftOut = set()
             for column in allFields:
-                if column.get("type") in categoricals:
-                    categoricalColumns.append(column["name"])
-                elif column["type"] in numericals:
-                    numericalColumns.append(column["name"])
-                elif column["type"] in datetimeTypes:
-                    datetimeColumns.append(column["name"])
+                kind = columnKind(column.get("type"))
+                if kind:
+                    columns[kind].append(column["name"])
+                else:
+                    leftOut.add(str(column.get("type")))
+            if leftOut:
+                logger.warning(f"Columns of types {sorted(leftOut)} are left out of the Panel axis lists.")
             response = {
-                "numericalColumns": numericalColumns,
-                "categoricalColumns": categoricalColumns,
-                "datetimeColumns": datetimeColumns
-            } 
+                "numericalColumns": columns["numerical"],
+                "categoricalColumns": columns["categorical"],
+                "datetimeColumns": columns["datetime"]
+            }
             return response
         except Exception as e:
             exception = CustomException(e)
