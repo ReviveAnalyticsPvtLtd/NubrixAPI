@@ -76,7 +76,7 @@ def test_theSavedWidgetCodeDrawsTheSameDecimalChart(panel, capsys):
 
 @pytest.mark.parametrize("value, expected", [
     (Decimal("12.50"), 12.5), (Decimal("-3"), -3.0), (Decimal("NaN"), None), (Decimal("Infinity"), None),
-    (pd.Timestamp("2026-01-01 10:00"), "2026-01-01T10:00:00"), (datetime.date(2026, 1, 1), "2026-01-01"),
+    (pd.Timestamp("2026-01-01 10:00"), "2026-01-01T10:00:00"), (datetime.date(2026, 1, 1), "2026-01-01"), (pd.NaT, None),
 ])
 def test_theSerializerWritesDecimalsAsNumbers(value, expected):
     assert serializer(value) == expected
