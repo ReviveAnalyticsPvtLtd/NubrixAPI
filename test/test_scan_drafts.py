@@ -32,9 +32,10 @@ def test_empty_rows_and_non_rows_are_left_out():
 
 def test_a_number_written_with_dots_for_thousands_is_marked_doubtful():
     # "1.000" may be one thousand written with a dot, or a comma that looks like one; stored, it would be 1
-    rows, doubtful = pageRows([["Cash", "1.000"], ["x", "12.400"], ["y", "1.5"], ["z", "15.11.2026"]], 2)
+    rows, doubtful = pageRows([["Cash", "1.000"], ["x", "12.400"], ["y", "1.5"], ["z", "15.11.2026"],
+                               ["a", "6.000/-"], ["b", "Rs. 1.25.000"], ["c", "1.5/-"]], 2)
     assert rows[0] == ["Cash", "1.000"]
-    assert doubtful == [[0, 1], [1, 1]]
+    assert doubtful == [[0, 1], [1, 1], [4, 1], [5, 1]]
 
 
 def test_a_page_with_more_than_half_its_cells_in_doubt_counts_as_mostly_doubtful():

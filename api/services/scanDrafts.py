@@ -24,8 +24,8 @@ _EMPTY_MARKERS = {"", "—", "–", "-"}
 _NUMBER = re.compile(r"(?:₹|rs\.?|inr)?\s*([-+]?)(\d[\d,]*(?:\.\d+)?)?\s*([½¼¾])?\s*(?:/-|/=)?", re.IGNORECASE)
 _FRACTION = {"½": 0.5, "¼": 0.25, "¾": 0.75}
 _DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d", "\u2033"}
-# 1.000 or 12.400: a thousands comma that looks like a dot, or written as one; stored, it would be 1 or 12.4
-_DOTTED_THOUSANDS = re.compile(r"\d{1,3}(?:\.\d{3})+")
+# 1.000, 12.400/-, Rs. 1.25.000: a thousands comma that looks like a dot, or written as one; stored, it would be 1 or 12.4
+_DOTTED_THOUSANDS = re.compile(r"(?:₹|rs\.?|inr)?\s*\d{1,3}(?:\.\d{2})*\.\d{3}\s*(?:/-|/=)?", re.IGNORECASE)
 _DAY_FIRST = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-](\d{2}|\d{4})")
 
 
