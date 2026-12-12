@@ -21,6 +21,7 @@ from api.models import (
 )
 import json
 import io
+import re
 
 _CATEGORICAL_PREFIXES = ("bool", "string", "large_string", "utf8", "large_utf8", "dictionary<")
 _DATETIME_PREFIXES = ("timestamp", "date")
@@ -35,11 +36,11 @@ def columnKind(typeName: object) -> str | None:
     metadata model copied them; so families are matched by prefix and case is ignored.
     """
     name = str(typeName or "").strip().lower()
-    if name in ("object", "category") or name.startswith(_CATEGORICAL_PREFIXES):
+    if name in ("object", "category", "str") or name.startswith(_CATEGORICAL_PREFIXES):
         return "categorical"
     if name.startswith(_DATETIME_PREFIXES):
         return "datetime"
-    if name.startswith(_NUMERICAL_PREFIXES):
+    if name.startswith(_NUMERICAL_PREFIXES) and not name.startswith("interval"):  # pandas interval[int64, right]
         return "numerical"
     return None
 
@@ -190,7 +191,7 @@ class BlendService:
                 # Collect column info for each table
                 tableColumns = []
                 for table in tablesUsed:
-                    cols = [{"name": col["name"], "type": col["type"]} for col in metadata[table]["columns"]]
+                    cols = [{"name": col["name"], "type": col.get("type")} for col in metadata[table]["columns"]]
                     tableColumns.append(cols)
 
                 # Simulate merge to determine final column names with suffixes
@@ -233,9 +234,10 @@ class BlendService:
                 if kind:
                     columns[kind].append(column["name"])
                 else:
-                    leftOut.add(str(column.get("type")))
+                    # Only the family: a nested type such as struct<email: string> carries field names.
+                    leftOut.add(re.split(r"[<\[(]", str(column.get("type")), maxsplit=1)[0][:40])
             if leftOut:
-                logger.warning(f"Columns of types {sorted(leftOut)} are left out of the Panel axis lists.")
+                logger.warning(f"Columns of types {sorted(leftOut)} in project {details.projectId} are left out of the Panel axis lists.")
             response = {
                 "numericalColumns": columns["numerical"],
                 "categoricalColumns": columns["categorical"],
