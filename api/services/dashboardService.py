@@ -20,7 +20,7 @@ from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
 from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from utils.storedTables import decodeStoredTable, tableReadException
 from utils.logger import logger
-from utils.dashboardLock import DashboardBusyError, dashboardConfigLock
+from utils.dashboardLock import DashboardBusyError, dashboardConfigLock, insightsLock
 from utils.mapPointLabels import ensureScatterMapPointLabels
 from api.commons import client
 from nubrix.components.cardText import formatCardValue, isCardText
@@ -697,7 +697,7 @@ class DashboardService:
     def _reconcileInsightChartedStatus(self, projectId: str, dashboardConfig: dict) -> None:
         """
         Reconcile the isCharted flag in insights.json after a dashboard
-        element has been deleted.
+        element has been deleted. The caller holds the project's insightsLock.
 
         Collects all 'query' values from remaining widgets across all pages,
         then sets isCharted=False for any insight whose query is no longer
@@ -776,13 +776,15 @@ class DashboardService:
                                 pageWidgets.remove(widget)
                                 break
                             else: continue
-                with io.BytesIO() as buffer:
-                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                    buffer.seek(0)
-                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+                # Taken before the dashboard upload, so a busy KPI list leaves both files untouched.
+                with insightsLock(details.projectId):
+                    with io.BytesIO() as buffer:
+                        buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                        buffer.seek(0)
+                        _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
 
-            # Reconcile insights.json — reset isCharted for removed KPIs
-            self._reconcileInsightChartedStatus(details.projectId, dashboardConfig)
+                    # Reconcile insights.json — reset isCharted for removed KPIs
+                    self._reconcileInsightChartedStatus(details.projectId, dashboardConfig)
 
             updateProjectModifiedAt(details.projectId)
             return
