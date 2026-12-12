@@ -53,6 +53,21 @@ def test_aLargeTableWithNoSelectionShowsEveryColumn(panel):
     assert response["data"][2] == {"plan": "Basic", "whole": 3, "other": 30}
 
 
+def test_aLargeTableStopsAtTheRowLimit(panel, monkeypatch):
+    monkeypatch.setattr("api.services.reportingService.PANEL_TABLE_ROW_LIMIT", 2)
+
+    response = panel(["plan", "whole"])
+
+    assert response["data"] == [{"plan": "Basic", "whole": 1}, {"plan": "Premium", "whole": 2}]
+
+
+def test_theRowLimitIsTheSmallTableBoundary():
+    from utils.initMethods import _classify_rows
+    from api.services.reportingService import PANEL_TABLE_ROW_LIMIT
+
+    assert _classify_rows(PANEL_TABLE_ROW_LIMIT - 1) == "medium" and _classify_rows(PANEL_TABLE_ROW_LIMIT) == "large"
+
+
 @pytest.mark.parametrize("selectedColumns", [["other", "plan"], None, []])
 def test_aLargeTableMatchesTheSmallTableAndTheSavedWidget(panel, capsys, selectedColumns):
     large = panel(selectedColumns)
