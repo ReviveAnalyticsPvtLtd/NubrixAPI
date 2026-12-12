@@ -33,6 +33,7 @@ from nubrix.triggers.tasks.databaseImportTask import (
     IMPORT_TASK_OPTIONS,
     importBatch,
 )
+from nubrix.triggers.tasks import scanBatchTask
 from celery.schedules import crontab
 from celery.signals import setup_logging
 from celery import Celery
@@ -132,9 +133,28 @@ def runNotificationCleanup():
 def runImportBatch(self, projectId: str, userId: str, jobId: str, sealed: str, tables: list, start: int):
     importBatch(self, projectId, userId, jobId, sealed, tables, start)
 
-# Imports have their own worker program (supervisord `celery-imports`), so they never hold the default queue's workers.
+@celeryApp.task(name=scanBatchTask.PROCESS_TASK, **scanBatchTask.SCAN_TASK_OPTIONS)
+def runProcessScanBatch(self, batchId: str):
+    scanBatchTask.processBatch(self, batchId)
+
+@celeryApp.task(name=scanBatchTask.KPI_TASK, ignore_result=True)
+def runScanBatchKpis(projectId: str, userId: str):
+    scanBatchTask.generateKpis(projectId, userId)
+
+@celeryApp.task(name=scanBatchTask.WATCHDOG_TASK)
+def runScanBatchWatchdog():
+    return scanBatchTask.watch(celeryApp)
+
+@celeryApp.task(name=scanBatchTask.MAINTENANCE_TASK)
+def runScanBatchMaintenance():
+    return scanBatchTask.maintain()
+
+# Imports and scans have their own worker programs (supervisord `celery-imports`, `celery-scans`), so they never
+# hold the default queue's workers, and a scan never waits behind an hours-long import.
 celeryApp.conf.task_routes = {
     IMPORT_BATCH_TASK: {"queue": "imports"},
+    scanBatchTask.PROCESS_TASK: {"queue": scanBatchTask.SCAN_QUEUE},
+    scanBatchTask.KPI_TASK: {"queue": scanBatchTask.SCAN_QUEUE},
 }
 
 
@@ -155,5 +175,7 @@ celeryApp.conf.beat_schedule = {
     "notification-dispatch-every-minute": {"task": f"{APP_NAME}.notificationDispatch", "schedule": crontab(minute="*")},
     "notification-reconciliation-every-5min": {"task": f"{APP_NAME}.notificationReconciliation", "schedule": crontab(minute="*/5")},
     "notification-cleanup-daily": {"task": f"{APP_NAME}.notificationCleanup", "schedule": crontab(minute=0, hour=4)},
+    "scan-batch-watchdog-every-2min": {"task": scanBatchTask.WATCHDOG_TASK, "schedule": crontab(minute="*/2")},
+    "scan-batch-maintenance-daily": {"task": scanBatchTask.MAINTENANCE_TASK, "schedule": crontab(minute=30, hour=4)},
 }
 celeryApp.conf.timezone = "UTC"

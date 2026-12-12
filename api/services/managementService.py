@@ -973,11 +973,20 @@ class ManagementService:
         try:
             _ = self.client.table("Projects").delete().eq("projectId", projectId).execute()
             removeProjectFiles(self.client, projectId)
+            self._removeProjectScans(projectId)
             return
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
             raise exception   
+
+    def _removeProjectScans(self, projectId: str) -> None:
+        """Photo-to-Data batches and page photos; anything this misses is removed by the 30-day maintenance."""
+        try:
+            from api.services.scanBatchStore import ScanBatchStore
+            ScanBatchStore(self.client).removeProject(projectId)
+        except Exception as e:
+            logger.error(f"Scan batches of deleted project {projectId} could not be removed ({type(e).__name__}).")
 
     def listTriggers(self, projectId: str) -> list:
         """

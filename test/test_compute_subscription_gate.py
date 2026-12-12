@@ -8,7 +8,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from api.commons import UserContext
-from api.routers import blends, dashboard, dataLoader, manager, reporting, transformations, utils
+from api.routers import blends, dashboard, dataLoader, manager, reporting, scanBatch, transformations, utils
 from api.services.subscriptions.entitlementService import (
     EntitlementUnavailableError,
     SubscriptionEntitlement,
@@ -22,6 +22,7 @@ PRODUCT_ROUTERS = {
     "/blends": blends,
     "/dashboard": dashboard,
     "/loaders": dataLoader,
+    "/loaders/scanBatch": scanBatch,
     "/projects": manager,
     "/reportingTool": reporting,
     "/transformations": transformations,

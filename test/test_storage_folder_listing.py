@@ -86,9 +86,11 @@ def test_metadata_refresh_sees_a_changed_table_past_the_first_names():
     service._generateMetadata.assert_called_once_with(projectId=PROJECT_ID, userId=None, tableNames=["a_table_0120"])
 
 
-def test_project_delete_removes_every_file_in_a_large_folder(importState):
+def test_project_delete_removes_every_file_in_a_large_folder(importState, monkeypatch):
     names = earlierTables(2500)
     bucket = FakeBucket(fileNames=names)
+    # the fake client hands out this bucket for every name; scan photo cleanup has its own tests
+    monkeypatch.setattr(ManagementService, "_removeProjectScans", lambda self, projectId: None)
 
     _management(bucket).deleteProject(PROJECT_ID)
 
