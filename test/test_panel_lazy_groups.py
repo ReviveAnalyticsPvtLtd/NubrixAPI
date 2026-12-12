@@ -1,0 +1,83 @@
+"""A Panel chart on a large table groups like the same chart on a small table and the saved widget: no blank group, sorted labels."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import orjson
+import polars as pl
+import pyarrow as pa
+import pytest
+from fastapi.responses import ORJSONResponse
+
+from api.models import PanelChartDetails
+from api.services.reportingService import ReportingService
+from nubrix.utils import readYaml
+from test.storageListingFixtures import FILE_URL, PROJECT_ID, fakeClient, largeFolder
+from utils.codeExecutor import _remove_code_fences
+from utils.initMethods import serializer
+
+# Both read paths start from the same cached Arrow table, as fetch_data and scan_data do.
+TABLE = pa.table({
+    "plan": ["Premium", None, "Basic", "Basic", "Zed", "Premium", None, "apple"],
+    "whole": [3, 7, 5, None, None, None, 1, 2],
+    "price": [1.5, 2.0, float("nan"), 4.0, None, 2.5, 1.0, 3.0],
+})
+METRICS = ["sum", "mean", "median", "max", "min", "count", "std", "var"]
+
+
+def plain(value):
+    """What the route's ORJSONResponse sends: NaN becomes null."""
+    return orjson.loads(ORJSONResponse(content=value).body)
+
+
+@pytest.fixture
+def panel(monkeypatch):
+    size = {"size_class": "large"}
+    monkeypatch.setattr("api.services.reportingService.fetch_data", lambda projectId, tableName: TABLE.to_pandas())
+    monkeypatch.setattr("api.services.reportingService.scan_data", lambda projectId, tableName: pl.from_arrow(TABLE).lazy())
+    monkeypatch.setattr("utils.initMethods.classify_table_size", lambda *_: size)
+    monkeypatch.setattr("api.services.reportingService.updateProjectModifiedAt", lambda *_: None)
+    monkeypatch.setenv("FILE_URL", FILE_URL)
+    service = object.__new__(ReportingService)
+    service.client = fakeClient(largeFolder({"services.parquet": {}}))
+    service.codeTemplates = readYaml(str(Path(__file__).resolve().parents[1] / "codeTemplates.yaml"))
+
+    def run(chartType, yAxis, aggregationMetric, sizeClass="large"):
+        size["size_class"] = sizeClass
+        details = PanelChartDetails(projectId=PROJECT_ID, chartType=chartType, xAxis="plan", yAxis=yAxis,
+                                    aggregationMetric=aggregationMetric, dataSource="services")
+        return asyncio.run(service.generatePanelChart(details))
+
+    return run
+
+
+def test_aLargeTableHasNoBlankGroupAndSortedLabels(panel):
+    data = plain(panel("bar", "whole", "sum")["data"])
+
+    assert data["labels"] == ["Basic", "Premium", "Zed", "apple"]
+    assert data["datasets"][0]["data"] == [5, 3, 0, 2]
+
+
+def test_aNaNPriceIsMissingOnALargeTable(panel):
+    data = plain(panel("bar", "price", "count")["data"])
+
+    assert data["datasets"][0]["data"] == [1, 2, 0, 1]
+
+
+@pytest.mark.parametrize("yAxis", ["whole", "price"])
+@pytest.mark.parametrize("metric", METRICS)
+def test_aLargeTableMatchesTheSmallTableAndTheSavedWidget(panel, capsys, yAxis, metric):
+    large = panel("bar", yAxis, metric)
+    small = panel("bar", yAxis, metric, sizeClass="small")
+    capsys.readouterr()
+
+    exec(_remove_code_fences(large["generatedCode"]), {"fetch_data": lambda projectId, tableName: TABLE.to_pandas(), "serializer": serializer})
+    saved = json.loads(capsys.readouterr().out)
+
+    assert plain(large["data"]) == plain(small["data"]) == plain(saved["data"])
+
+
+@pytest.mark.parametrize("chartType", ["line", "pie", "doughnut", "radar", "polarArea", "card"])
+def test_everyGroupedChartTypeMatchesTheSmallTable(panel, chartType):
+    assert plain(panel(chartType, "price", "sum")["data"]) == plain(panel(chartType, "price", "sum", sizeClass="small")["data"])
