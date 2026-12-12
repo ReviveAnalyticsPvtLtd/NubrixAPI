@@ -398,6 +398,9 @@ class ReportingService:
             lf = scan_data(projectId, single_table)
             if aggregationMetric in _AGG_POLARS:
                 finalResult = _polars_agg(lf, xAxis, yAxis, _AGG_POLARS[aggregationMetric])
+            elif chartType == "table":
+                # A table shows the columns the user picked; the client sends no X or Y for it.
+                finalResult = lf.select(kwargs.get("selectedColumns") or pl.all()).collect()
             else:
                 finalResult = lf.select(pl.col(xAxis), pl.col(yAxis)).collect()
             # Build response from Polars DataFrame
