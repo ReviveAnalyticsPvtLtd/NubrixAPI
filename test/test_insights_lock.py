@@ -197,3 +197,27 @@ def test_pathsHoldingBothLocksTakeTheDashboardLockFirst(monkeypatch, name):
     write()
 
     assert taken == ["dashboardConfig", "insights"]
+
+
+class _UnreadableKpiList(dict):
+    """Stored files whose KPI list exists but cannot be fetched."""
+
+    def __getitem__(self, name):
+        if name == "insights.json":
+            raise RuntimeError("storage read failed")
+        return super().__getitem__(name)
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["list unreadable", "no list yet"])
+def test_batchLeavesTheKpiListAloneWhenItCannotReadIt(monkeypatch, stored):
+    """Before, a failed read made the batch upload an empty list over the stored one."""
+    files = _files()
+    if not stored:
+        del files["insights.json"]
+    before = copy.deepcopy(files.get("insights.json"))
+    files = _UnreadableKpiList(files)
+
+    page = _reportingBatch(monkeypatch, files)()
+
+    assert len(page["widgets"]) == 3
+    assert files.get("insights.json") == before
