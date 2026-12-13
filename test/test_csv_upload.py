@@ -250,3 +250,10 @@ def test_dashboardColumnTypesListNullableIdsAsNumbersAndEachTextValueOnce(monkey
         {"columnName": "offer", "type": "object", "uniqueValues": ["None", "A"]},
         {"columnName": "uid", "type": "int64", "min": 1, "max": 9},
     ]
+
+
+def test_wholeNumbersPastTwoToThe53KeepTheirDecimals():
+    """A float past 2**53 may already have lost its last digits, so it is not presented as an exact integer."""
+    cleaned = DataLoadService._sanitizeDfForParquet(pd.DataFrame({"small": [2.0**53, None], "big": [2.0**53 + 2, None]}))
+
+    assert str(cleaned["small"].dtype) == "Int64" and str(cleaned["big"].dtype) == "float64"
