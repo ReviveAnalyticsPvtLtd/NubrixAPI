@@ -138,14 +138,21 @@ def readChunks(source: Source, table: SourceTable, chunkRows: int, chunkCells: i
         return
     engine = _engine(source)
     try:
-        columns = len(sqlalchemy.inspect(engine).get_columns(name, schema=schema))
-        chunkRows = min(chunkRows, max(_MIN_CHUNK_ROWS, chunkCells // max(1, columns)))
+        columns = sqlalchemy.inspect(engine).get_columns(name, schema=schema)
+        chunkRows = min(chunkRows, max(_MIN_CHUNK_ROWS, chunkCells // max(1, len(columns))))
+        # pandas reads an integer column with a NULL as decimals; the source says it holds whole numbers.
+        # shortcut: a nullable integer past 2**53 has already lost its last digits as a float; read it exactly
+        # (dtype_backend) only if such ids turn up, since that also changes every text and float column's dtype.
+        integers = {
+            c["name"]: "UInt64" if getattr(c["type"], "unsigned", False) else "Int64"
+            for c in columns if isinstance(c.get("type"), sqlalchemy.types.Integer)
+        }
         query = select(text("*")).select_from(sqlalchemy.table(name, schema=schema))
         # stream_results: without it pymysql and psycopg2 buffer the whole result before the first chunk
         conn = engine.connect().execution_options(stream_results=True)
         finished = False
         try:
-            yield from pd.read_sql(query, conn, chunksize=chunkRows)
+            yield from pd.read_sql(query, conn, chunksize=chunkRows, dtype=integers or None)
             finished = True
         finally:
             if not finished:

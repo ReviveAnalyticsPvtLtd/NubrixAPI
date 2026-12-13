@@ -3,12 +3,14 @@ import socket
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 import sqlalchemy
 
 from api.services import databaseSources as ds
 from api.services.databaseSources import Source, listTables, readChunks, storedName, toSource
 from utils.connectionTargets import BlockedAddressError
+from utils.storedTables import writeStoredChunksToPath
 
 
 @pytest.fixture
@@ -280,3 +282,36 @@ def test_readChunksReadsASchemaQualifiedTable(sqliteEngine, tmp_path):
 def test_nameWithNoWordCharactersIsStoredAsTable():
     assert storedName(("$$$", None)) == "table"
     assert storedName(("###", "public")) == "table"
+
+
+def test_nullableIntegerColumnsStayIntegersAcrossChunks(sqliteEngine, tmp_path):
+    with sqliteEngine.begin() as conn:
+        conn.execute(sqlalchemy.text("CREATE TABLE w (id INTEGER, reason INTEGER, offer TEXT, price REAL)"))
+        conn.execute(sqlalchemy.text("INSERT INTO w VALUES (1, 13, 'None', 1.5), (2, NULL, 'NA', NULL), (3, 14, NULL, 2.0)"))
+
+    chunks = list(readChunks(MYSQL, ("w", None), 2, 2000000))
+
+    assert [str(c["reason"].dtype) for c in chunks] == ["Int64", "Int64"]
+    writeStoredChunksToPath(iter(chunks), "p", "w", str(tmp_path / "w.parquet"))
+    table = pq.read_table(tmp_path / "w.parquet")
+    assert str(table.schema.field("reason").type) == "int64" and table.column("reason").to_pylist() == [13, None, 14]
+    assert table.column("offer").to_pylist() == ["None", "NA", None]
+    assert str(table.schema.field("price").type) == "double"
+
+
+def test_unsignedIntegerColumnsStayUnsignedIntegers(sqliteEngine, tmp_path):
+    """MySQL reflects INT UNSIGNED with unsigned=True; those columns are read as UInt64 so ids past 2**63 still fit."""
+    from sqlalchemy.dialects import mysql
+
+    with sqliteEngine.begin() as conn:
+        conn.execute(sqlalchemy.text("CREATE TABLE u (uid INTEGER, label TEXT)"))
+        conn.execute(sqlalchemy.text("INSERT INTO u VALUES (7, 'a'), (NULL, 'b')"))
+    reflected = [{"name": "uid", "type": mysql.INTEGER(unsigned=True)}, {"name": "label", "type": mysql.TEXT()}]
+
+    with patch.object(sqlalchemy.engine.reflection.Inspector, "get_columns", return_value=reflected):
+        chunks = list(readChunks(MYSQL, ("u", None), 10, 2000000))
+
+    assert str(chunks[0]["uid"].dtype) == "UInt64"
+    writeStoredChunksToPath(iter(chunks), "p", "u", str(tmp_path / "u.parquet"))
+    table = pq.read_table(tmp_path / "u.parquet")
+    assert str(table.schema.field("uid").type) == "uint64" and table.column("uid").to_pylist() == [7, None]

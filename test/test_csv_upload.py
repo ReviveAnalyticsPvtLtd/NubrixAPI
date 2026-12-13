@@ -6,6 +6,7 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from api.services.dataLoadService import DataLoadService
@@ -173,3 +174,86 @@ def test_busyMetadataStepIsLoggedAsAWarningWithTheTableName(loader):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ISS-023: only empty cells are missing; words such as None and NA are values, and ids with a blank stay integers.
+WORDS = ["None", "NA", "NULL", "N/A", "nan"]
+
+
+def _storedColumns(loader, tableName: str) -> dict:
+    table = pq.read_table(io.BytesIO(loader.bucket.uploads[f"{PROJECT}/{tableName}.parquet"]))
+    return {name: (str(table.schema.field(name).type), table.column(name).to_pylist()) for name in table.column_names}
+
+
+def test_csvUploadKeepsMissingLikeWordsAsTextAndBlankIdsAsIntegers(loader):
+    csv = b"id,offer\n1,None\n2,NA\n,NULL\n4,N/A\n5,nan\n6,\n7,Offer A\n"
+
+    asyncio.run(loader.loadCsvData(PROJECT, [_upload(csv)]))
+
+    columns = _storedColumns(loader, "sales")
+    assert columns["offer"] == ("string", WORDS + [None, "Offer A"])
+    assert columns["id"] == ("int64", [1, 2, None, 4, 5, 6, 7])
+
+
+def test_excelUploadKeepsMissingLikeWordsAsTextAndBlankIdsAsIntegers(loader):
+    book = io.BytesIO()
+    pd.DataFrame({"id": [1, 2, None, 4, 5, 6, 7], "offer": WORDS + [None, "Offer A"]}).to_excel(book, sheet_name="Q1", index=False)
+
+    asyncio.run(loader.loadExcelData(PROJECT, [_upload(book.getvalue(), "book.xlsx")]))
+
+    columns = _storedColumns(loader, "book_Q1")
+    assert columns["offer"] == ("string", WORDS + [None, "Offer A"])
+    assert columns["id"] == ("int64", [1, 2, None, 4, 5, 6, 7])
+
+
+def test_missingLikeWordsInANumberOrDateColumnStillMeanMissing(loader):
+    csv = b"amount,price,day\n1,1.5,2024-01-02\nNA,NULL,NA\n3,2.5,2024-01-04\n"
+
+    asyncio.run(loader.loadCsvData(PROJECT, [_upload(csv)]))
+
+    columns = _storedColumns(loader, "sales")
+    assert columns["amount"] == ("int64", [1, None, 3])
+    assert columns["price"] == ("double", [1.5, None, 2.5])
+    assert columns["day"][0].startswith("timestamp") and columns["day"][1][1] is None
+
+
+def test_aColumnOfOnlyAMissingLikeWordStaysText(loader):
+    asyncio.run(loader.loadCsvData(PROJECT, [_upload(b"region,n\nNA,1\nNA,2\n")]))
+
+    assert _storedColumns(loader, "sales")["region"] == ("string", ["NA", "NA"])
+
+
+def test_extractedTablesKeepWordsAndWholeNumbers():
+    """PDF and Photo-to-Data tables reach storage through the same clean-up as uploads."""
+    frame = pd.DataFrame({"offer": ["None", None, "Offer A"], "id": ["13", None, "14"], "mixed": [1, "None", "x"], "gap": [1, "", "x"]})
+
+    cleaned = DataLoadService._sanitizeDfForParquet(frame)
+
+    assert cleaned["offer"].tolist()[0] == "None" and pd.isna(cleaned["offer"][1])
+    assert str(cleaned["id"].dtype) == "Int64" and cleaned["id"].tolist() == [13, pd.NA, 14]
+    assert cleaned["mixed"].tolist() == ["1", "None", "x"]
+    assert cleaned["gap"].tolist() == ["1", "", "x"]
+
+
+def test_dashboardColumnTypesListNullableIdsAsNumbersAndEachTextValueOnce(monkeypatch):
+    import api.services.dashboardService as dashboard
+
+    data = storedTables.writeStoredTable(
+        pd.DataFrame({"id": pd.array([1, None, 3], dtype="Int64"), "empty": pd.array([None, None, None], dtype="Int64"), "offer": ["None", None, "A"], "uid": pd.array([1, None, 9], dtype="UInt64")}),
+        PROJECT, "sales",
+    )
+    monkeypatch.setattr(dashboard, "readTableBytes", lambda p, t: data)
+
+    assert dashboard.dashboardService._getDataTypes(PROJECT, "sales") == [
+        {"columnName": "id", "type": "int64", "min": 1, "max": 3},
+        {"columnName": "empty", "type": "int64", "min": None, "max": None},
+        {"columnName": "offer", "type": "object", "uniqueValues": ["None", "A"]},
+        {"columnName": "uid", "type": "int64", "min": 1, "max": 9},
+    ]
+
+
+def test_wholeNumbersPastTwoToThe53KeepTheirDecimals():
+    """A float past 2**53 may already have lost its last digits, so it is not presented as an exact integer."""
+    cleaned = DataLoadService._sanitizeDfForParquet(pd.DataFrame({"small": [2.0**53, None], "big": [2.0**53 + 2, None]}))
+
+    assert str(cleaned["small"].dtype) == "Int64" and str(cleaned["big"].dtype) == "float64"
