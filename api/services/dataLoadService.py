@@ -36,6 +36,12 @@ import csv
 
 # Seconds to wait before each retry of the release after a load's write.
 RELEASE_RETRY_PAUSES = (0.2, 0.5)
+# pandas' default missing-value words. Files are read with only empty cells as missing, so these stay text unless
+# the rest of their column is numbers or dates (`_sanitizeDfForParquet`).
+MISSING_WORDS = frozenset({
+    "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
+    "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
+})
 # pymongo's URI warnings quote parts of the connection string, and stderr is logged.
 warnings.filterwarnings("ignore", category=UserWarning, module="pymongo")
 
@@ -188,26 +194,30 @@ class DataLoadService:
 
     @staticmethod
     def _sanitizeDfForParquet(df: pd.DataFrame) -> pd.DataFrame:
+        """Types each column; only empty cells are missing in text, and whole numbers with gaps stay integers."""
         for col in df.columns:
             if df[col].dtype == object:
                 originalNulls = df[col].isna()
-                numeric = pd.to_numeric(df[col], errors="coerce")
-                newNulls = numeric.isna() & ~originalNulls
-                if not newNulls.any():
+                # A word such as NA means missing only in a column whose other values are all numbers or dates.
+                missing = originalNulls | df[col].isin(MISSING_WORDS)
+                if missing.all():
+                    missing = originalNulls
+                candidate = df[col].mask(missing)
+                numeric = pd.to_numeric(candidate, errors="coerce")
+                if not (numeric.isna() & ~missing).any():
                     df[col] = numeric
-                    continue
-
-                dt = pd.to_datetime(df[col], errors="coerce", format="mixed")
-                dtNewNulls = dt.isna() & ~originalNulls
-                if not dtNewNulls.any():
-                    df[col] = dt
-                    continue
-
-                df[col] = (
-                    df[col]
-                    .astype(str)
-                    .replace({"None": pd.NA, "nan": pd.NA, "<NA>": pd.NA})
-                )
+                else:
+                    dt = pd.to_datetime(candidate, errors="coerce", format="mixed")
+                    if not (dt.isna() & ~missing).any():
+                        df[col] = dt
+                    else:
+                        df[col] = df[col].astype(str).mask(originalNulls, pd.NA)
+            values = df[col]
+            if pd.api.types.is_float_dtype(values) and values.isna().any():
+                present = values.dropna()
+                # Past 2**53 a float no longer holds every whole number, so such a column keeps its decimals.
+                if len(present) and (present % 1 == 0).all() and present.abs().max() <= 2**53:
+                    df[col] = values.astype("Int64")
         return df
 
     @staticmethod
@@ -221,7 +231,7 @@ class DataLoadService:
     @classmethod
     def _readCsvUpload(cls, fileBytes: bytes) -> pd.DataFrame:
         delimiter = cls._detectCsvDelimiter(fileBytes)
-        return pd.read_csv(io.BytesIO(fileBytes), sep=delimiter, parse_dates=True)
+        return pd.read_csv(io.BytesIO(fileBytes), sep=delimiter, parse_dates=True, keep_default_na=False, na_values=[""])
 
     async def loadCsvData(self, projectId: Annotated[str, Form()], files: list[UploadFile], userId: str | None = None) -> dict:
         """
@@ -308,7 +318,7 @@ class DataLoadService:
                         statusCode=415,
                         uiMessage="Unsupported file type. Upload Excel files only."
                     )
-                allSheetData = pd.read_excel(io.BytesIO(await file.read()), sheet_name=None, parse_dates=True)
+                allSheetData = pd.read_excel(io.BytesIO(await file.read()), sheet_name=None, parse_dates=True, keep_default_na=False, na_values=[""])
                 sanitizedBase = self._sanitizeFileName(file.filename)
                 for sheetName, sheetData in allSheetData.items():
                     sanitizedSheet = re.sub(r"[^\w-]", "_", str(sheetName)).strip("_")

@@ -20,7 +20,7 @@ from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
 from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from utils.storedTables import decodeStoredTable, tableReadException
 from utils.logger import logger
-from utils.dashboardLock import DashboardBusyError, dashboardConfigLock
+from utils.dashboardLock import DashboardBusyError, dashboardConfigLock, insightsLock
 from utils.mapPointLabels import ensureScatterMapPointLabels
 from api.commons import client
 from nubrix.components.cardText import formatCardValue, isCardText
@@ -38,6 +38,7 @@ from api.models import (
 )
 import builtins
 import uuid
+import pandas as pd
 import json
 import os
 import io
@@ -334,18 +335,22 @@ class DashboardService:
             list[dict]: List of dictionaries containing column metadata.
         """
         df = decodeStoredTable(projectId, tableName, readTableBytes(projectId, tableName)).to_pandas()
-        numericals = ["int64", "float64", "float32", "int32"]
+        numericals = ["int64", "float64", "float32", "int32", "Int64", "UInt64"]
         categoricals = ["bool", "category", "object", "string"]
         datetimeTypes = ["datetime64[ns]", "datetime64[ns, tz]"]
         allColumns = list()
         for column in df.columns:
             dtype = df[column].dtype
             if dtype in numericals:
+                low, high = df[column].min(), df[column].max()
                 columnInfo = dict()
                 columnInfo["columnName"] = column
-                columnInfo["type"] = dtype.name
-                columnInfo["min"] = df[column].min()
-                columnInfo["max"] = df[column].max()
+                # Nullable integer columns (Int64, and UInt64 from unsigned database columns) are named int64,
+                # the only integer name the client knows.
+                columnInfo["type"] = "int64" if dtype.name in ("Int64", "UInt64") else dtype.name
+                # An all-empty nullable integer column gives pd.NA, which the JSON answer cannot hold.
+                columnInfo["min"] = None if pd.isna(low) else low
+                columnInfo["max"] = None if pd.isna(high) else high
                 allColumns.append(columnInfo)
             elif df[column].dtype in datetimeTypes:
                 columnInfo = dict()
@@ -358,7 +363,9 @@ class DashboardService:
                 columnInfo = dict()
                 columnInfo["columnName"] = column
                 columnInfo["type"] = dtype.name
-                columnInfo["uniqueValues"] = [str(x) for x in df[column].unique().tolist()]
+                # Empty cells are left out: as text they read "None", which a filter never matches and a real
+                # category called None would then appear twice.
+                columnInfo["uniqueValues"] = [str(x) for x in df[column].dropna().unique().tolist()]
                 allColumns.append(columnInfo)
         return allColumns
 
@@ -697,7 +704,7 @@ class DashboardService:
     def _reconcileInsightChartedStatus(self, projectId: str, dashboardConfig: dict) -> None:
         """
         Reconcile the isCharted flag in insights.json after a dashboard
-        element has been deleted.
+        element has been deleted. The caller holds the project's insightsLock.
 
         Collects all 'query' values from remaining widgets across all pages,
         then sets isCharted=False for any insight whose query is no longer
@@ -776,13 +783,15 @@ class DashboardService:
                                 pageWidgets.remove(widget)
                                 break
                             else: continue
-                with io.BytesIO() as buffer:
-                    buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
-                    buffer.seek(0)
-                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+                # Taken before the dashboard upload, so a busy KPI list leaves both files untouched.
+                with insightsLock(details.projectId):
+                    with io.BytesIO() as buffer:
+                        buffer.write(json.dumps(dashboardConfig, indent=4).encode("utf-8"))
+                        buffer.seek(0)
+                        _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/dashboardConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
 
-            # Reconcile insights.json — reset isCharted for removed KPIs
-            self._reconcileInsightChartedStatus(details.projectId, dashboardConfig)
+                    # Reconcile insights.json — reset isCharted for removed KPIs
+                    self._reconcileInsightChartedStatus(details.projectId, dashboardConfig)
 
             updateProjectModifiedAt(details.projectId)
             return

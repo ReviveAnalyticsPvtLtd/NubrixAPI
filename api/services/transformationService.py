@@ -17,6 +17,7 @@ from api.commons import client, tableFileState, updateProjectModifiedAt
 from utils.projectStorage import authHeaders, objectUrl, readJson
 from utils.logger import logger
 from utils.sandboxSlots import BUSY_MESSAGE, isBusy
+from utils.sandboxThreads import runInSandboxThread
 from typing import TYPE_CHECKING
 import redis
 import httpx
@@ -536,6 +537,10 @@ class TransformationService:
 
     async def getMessages(self, projectId: str, transformationId: str) -> list[dict]:
         """Fetch messages ordered by creation time."""
+        return self._getMessages(projectId=projectId, transformationId=transformationId)
+
+    def _getMessages(self, projectId: str, transformationId: str) -> list[dict]:
+        """Fetch messages ordered by creation time."""
         try:
             messages = self._get_messages_from_db(projectId=projectId, transformationId=transformationId)
             result = []
@@ -662,7 +667,20 @@ class TransformationService:
             yield self._sse("token", {"delta": ""})
             yield self._sse("done", self._buildMessagePayload(projectId, transformationId, assistantMessageId, userMessageId))
 
-    async def approveMessage(
+    # approve, apply and rollback run the sandbox, which can wait minutes for a slot, so each runs off the event loop.
+    async def approveMessage(self, projectId: str, transformationId: str, messageId: str) -> dict:
+        """Execute an assistant message artifact and return a 100-row preview."""
+        return await runInSandboxThread(self._approveMessage, projectId, transformationId, messageId)
+
+    async def applyTransformation(self, projectId: str, transformationId: str, messageId: str, userId: str | None = None) -> dict:
+        """Persist an approved transformation output and update metadata."""
+        return await runInSandboxThread(self._applyTransformation, projectId, transformationId, messageId, userId)
+
+    async def rollbackTransformation(self, projectId: str, transformationId: str, messageId: str, userId: str | None = None) -> dict:
+        """Rollback workspace state and message history to a specific message ID (time-travel)."""
+        return await runInSandboxThread(self._rollbackTransformation, projectId, transformationId, messageId, userId)
+
+    def _approveMessage(
         self,
         projectId: str,
         transformationId: str,
@@ -715,7 +733,7 @@ class TransformationService:
             logger.error(exception)
             raise exception
 
-    async def applyTransformation(
+    def _applyTransformation(
         self,
         projectId: str,
         transformationId: str,
@@ -793,7 +811,7 @@ class TransformationService:
             logger.error(exception)
             raise exception
 
-    async def rollbackTransformation(
+    def _rollbackTransformation(
         self,
         projectId: str,
         transformationId: str,
@@ -877,9 +895,11 @@ class TransformationService:
             # Save truncated list to DB
             self._save_messages_to_db(projectId=projectId, transformationId=transformationId, messages=truncatedMessages)
 
-            # Invalidate agent's cached summary for this thread so it regenerates on next request
+            # Invalidate agent's cached summary for this thread so it regenerates on next request.
+            # An agent not built yet holds no summary, so none is built here just to clear it.
             try:
-                self.agent.invalidateThreadCache(transformationId)
+                if self._agent is not None:
+                    self._agent.invalidateThreadCache(transformationId)
             except Exception:
                 pass
             
@@ -908,7 +928,7 @@ class TransformationService:
             updateProjectModifiedAt(projectId)
             
             # Return updated messages + the restored input for the text field
-            updatedMessages = await self.getMessages(projectId=projectId, transformationId=transformationId)
+            updatedMessages = self._getMessages(projectId=projectId, transformationId=transformationId)
             return {
                 "messages": updatedMessages,
                 "restoredInput": restoredInput,
