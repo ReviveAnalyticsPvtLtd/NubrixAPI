@@ -895,9 +895,11 @@ class TransformationService:
             # Save truncated list to DB
             self._save_messages_to_db(projectId=projectId, transformationId=transformationId, messages=truncatedMessages)
 
-            # Invalidate agent's cached summary for this thread so it regenerates on next request
+            # Invalidate agent's cached summary for this thread so it regenerates on next request.
+            # An agent not built yet holds no summary, so none is built here just to clear it.
             try:
-                self.agent.invalidateThreadCache(transformationId)
+                if self._agent is not None:
+                    self._agent.invalidateThreadCache(transformationId)
             except Exception:
                 pass
             
