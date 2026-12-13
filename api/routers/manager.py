@@ -275,7 +275,8 @@ async def generateKpis(projectId: str, preserveCharted: bool = False, user: User
     """
     await asyncio.to_thread(requireProjectOwner, projectId, user)
     try:
-        jsonData = managementService.generateInsightsForProject(projectId=projectId, preserveCharted=preserveCharted, userId=user.userId)
+        jsonData = await asyncio.to_thread(managementService.generateInsightsForProject, projectId=projectId,
+                                           preserveCharted=preserveCharted, userId=user.userId)
         response = {"status": "SUCCESS"}
         response.update(jsonData)
         return ORJSONResponse(status_code = 200, content = response)
