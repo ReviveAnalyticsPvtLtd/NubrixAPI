@@ -279,6 +279,15 @@ def _failureCard(query: str, errorText: str) -> dict:
         "generatedCode": f"# Failed to generate code for: {query}\n# Error: {errorText}"
     }
 
+def _requireNumberX(xAxis: str, isNumber: bool) -> None:
+    """A Panel scatter puts each point at Number(x) on the client, so a text, true/false or date X-Axis draws nothing."""
+    if not isNumber:
+        raise CustomException(
+            ValueError(f"Panel scatter X-Axis column {xAxis!r} is not a number column."),
+            statusCode=400,
+            uiMessage=f'A scatter chart needs a number column on the X-Axis, and "{xAxis}" is not one. Pick a number column, or use a bar chart to compare its values.',
+        )
+
 class ReportingService:
     """
     Service class for generating charts and panel charts for reporting purposes.
@@ -436,6 +445,7 @@ class ReportingService:
                     },
                 }
             elif chartType == "scatter":
+                _requireNumberX(xAxis, finalResult.schema[xAxis].is_numeric())
                 return {
                     "chartType": chartType,
                     "title": f"{chartType.capitalize()} Chart of {xAxis} vs {yAxis}",
@@ -553,6 +563,8 @@ class ReportingService:
                 }
             }
         elif chartType == "scatter":
+            # A decimal column reads back as Decimal objects (object dtype), which the client still draws.
+            _requireNumberX(xAxis, pd.api.types.infer_dtype(finalResult[xAxis], skipna=True) in ("integer", "floating", "decimal", "mixed-integer-float"))
             response = {
                 "chartType": chartType,
                 "title": f"{chartType.capitalize()} Chart of {xAxis} vs {yAxis}",

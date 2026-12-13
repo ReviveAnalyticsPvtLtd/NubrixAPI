@@ -1,6 +1,7 @@
 """A Panel scatter chart needs a number column on the X-Axis: the client draws each point at Number(x), so a text x draws nothing."""
 
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 
 import polars as pl
@@ -18,6 +19,7 @@ TABLE = pa.table({
     "tenure": [1, 12, 24, 6],
     "charge": [29.85, 56.95, 53.85, 42.30],
     "refunds": [0.0, 12.5, 0.0, 3.25],
+    "fee": pa.array([Decimal("1.50"), Decimal("2.25"), None, Decimal("0.75")], pa.decimal128(6, 2)),
     "paperless": [True, False, True, True],
     "signed": pa.array([1_700_000_000_000_000, 1_710_000_000_000_000, None, 1_720_000_000_000_000], pa.timestamp("us")),
 })
@@ -59,11 +61,12 @@ def test_aScatterOnANonNumberXIsRefusedInPlainWords(panel, xAxis, sizeClass, agg
 
 
 @pytest.mark.parametrize("sizeClass", ["small", "large"])
-@pytest.mark.parametrize("xAxis", ["tenure", "refunds"])
+@pytest.mark.parametrize("xAxis", ["tenure", "refunds", "fee"])
 def test_aScatterOnANumberXStillDrawsEveryPoint(panel, xAxis, sizeClass):
     points = panel(xAxis, sizeClass)["data"]["datasets"][0]["data"]
 
-    assert [point["x"] for point in points] == TABLE[xAxis].to_pylist()
+    assert [None if point["x"] is None or point["x"] != point["x"] else float(point["x"]) for point in points] == [
+        None if value is None else float(value) for value in TABLE[xAxis].to_pylist()]
 
 
 @pytest.mark.parametrize("sizeClass", ["small", "large"])
