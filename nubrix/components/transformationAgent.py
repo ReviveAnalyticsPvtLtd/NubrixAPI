@@ -15,6 +15,7 @@ from langchain_core.tools import tool
 from utils.llm import getGenaiLlm
 from utils.exceptionHandler import CustomException
 from utils.sandboxSlots import isBusy
+from utils.sandboxThreads import runInSandboxThread
 from api.models import TransformationAgentResponse
 from nubrix.utils import getConfig, readYaml
 from collections import OrderedDict
@@ -350,7 +351,8 @@ class TransformationAgent:
                             logger.info(f"Iteration {iteration + 1}: inspect_dataset called with args={args}")
                             messages_list.append(res)
                             try:
-                                tool_result = inspect_dataset.invoke(args)
+                                # Sandbox runs wait for a slot and run for minutes, so they go off the event loop.
+                                tool_result = await runInSandboxThread(inspect_dataset.invoke, args)
                             except Exception as tool_e:
                                 if isBusy(tool_e):  # Not a code failure: stop and tell the caller.
                                     raise
@@ -394,7 +396,7 @@ class TransformationAgent:
 
                 # Test-execute the generated Python code; retry on failure
                 try:
-                    executor._execute_code(projectId=projectId, pythonCode=response.pythonCode)
+                    await runInSandboxThread(executor._execute_code, projectId=projectId, pythonCode=response.pythonCode)
                     logger.info(f"Generated python code executed successfully on attempt {attempt + 1}.")
                     return response
                 except Exception as e:
