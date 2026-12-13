@@ -235,11 +235,11 @@ def test_extractedTablesKeepWordsAndWholeNumbers():
     assert cleaned["gap"].tolist() == ["1", "", "x"]
 
 
-def test_dashboardColumnTypesListNullableIdsAsNumbers(monkeypatch):
+def test_dashboardColumnTypesListNullableIdsAsNumbersAndEachTextValueOnce(monkeypatch):
     import api.services.dashboardService as dashboard
 
     data = storedTables.writeStoredTable(
-        pd.DataFrame({"id": pd.array([1, None, 3], dtype="Int64"), "empty": pd.array([None, None, None], dtype="Int64")}),
+        pd.DataFrame({"id": pd.array([1, None, 3], dtype="Int64"), "empty": pd.array([None, None, None], dtype="Int64"), "offer": ["None", None, "A"]}),
         PROJECT, "sales",
     )
     monkeypatch.setattr(dashboard, "readTableBytes", lambda p, t: data)
@@ -247,4 +247,5 @@ def test_dashboardColumnTypesListNullableIdsAsNumbers(monkeypatch):
     assert dashboard.dashboardService._getDataTypes(PROJECT, "sales") == [
         {"columnName": "id", "type": "int64", "min": 1, "max": 3},
         {"columnName": "empty", "type": "int64", "min": None, "max": None},
+        {"columnName": "offer", "type": "object", "uniqueValues": ["None", "A"]},
     ]

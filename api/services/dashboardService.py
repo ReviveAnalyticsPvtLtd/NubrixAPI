@@ -362,7 +362,9 @@ class DashboardService:
                 columnInfo = dict()
                 columnInfo["columnName"] = column
                 columnInfo["type"] = dtype.name
-                columnInfo["uniqueValues"] = [str(x) for x in df[column].unique().tolist()]
+                # Empty cells are left out: as text they read "None", which a filter never matches and a real
+                # category called None would then appear twice.
+                columnInfo["uniqueValues"] = [str(x) for x in df[column].dropna().unique().tolist()]
                 allColumns.append(columnInfo)
         return allColumns
 
