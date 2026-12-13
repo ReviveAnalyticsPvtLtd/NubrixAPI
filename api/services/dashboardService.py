@@ -38,6 +38,7 @@ from api.models import (
 )
 import builtins
 import uuid
+import pandas as pd
 import json
 import os
 import io
@@ -334,18 +335,21 @@ class DashboardService:
             list[dict]: List of dictionaries containing column metadata.
         """
         df = decodeStoredTable(projectId, tableName, readTableBytes(projectId, tableName)).to_pandas()
-        numericals = ["int64", "float64", "float32", "int32"]
+        numericals = ["int64", "float64", "float32", "int32", "Int64"]
         categoricals = ["bool", "category", "object", "string"]
         datetimeTypes = ["datetime64[ns]", "datetime64[ns, tz]"]
         allColumns = list()
         for column in df.columns:
             dtype = df[column].dtype
             if dtype in numericals:
+                low, high = df[column].min(), df[column].max()
                 columnInfo = dict()
                 columnInfo["columnName"] = column
-                columnInfo["type"] = dtype.name
-                columnInfo["min"] = df[column].min()
-                columnInfo["max"] = df[column].max()
+                # A nullable integer column (Int64) is named int64, the name the client knows.
+                columnInfo["type"] = dtype.name.lower()
+                # An all-empty Int64 column gives pd.NA, which the JSON answer cannot hold.
+                columnInfo["min"] = None if pd.isna(low) else low
+                columnInfo["max"] = None if pd.isna(high) else high
                 allColumns.append(columnInfo)
             elif df[column].dtype in datetimeTypes:
                 columnInfo = dict()
