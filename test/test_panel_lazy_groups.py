@@ -84,10 +84,15 @@ def test_aLargeTableMatchesTheSmallTableAndTheSavedWidget(panel, capsys, yAxis, 
     assert plain(large["data"]) == plain(small["data"]) == plain(saved["data"])
 
 
-@pytest.mark.parametrize("chartType", ["line", "pie", "doughnut", "radar", "polarArea", "scatter", "card"])
+@pytest.mark.parametrize("chartType", ["line", "pie", "doughnut", "radar", "polarArea", "card"])
 def test_everyGroupedChartTypeMatchesTheSmallTable(panel, chartType):
     # Only Basic sums "whole" to 5, so a card that picked any other first group would fail.
     assert plain(panel(chartType, "whole", "sum")["data"]) == plain(panel(chartType, "whole", "sum", sizeClass="small")["data"])
+
+
+def test_aGroupedScatterMatchesTheSmallTable(panel):
+    # A scatter needs a number X-Axis, so it groups "price" by "whole" rather than by the text "plan".
+    assert plain(panel("scatter", "price", "sum", xAxis="whole")["data"]) == plain(panel("scatter", "price", "sum", sizeClass="small", xAxis="whole")["data"])
 
 
 @pytest.mark.parametrize("metric", METRICS)

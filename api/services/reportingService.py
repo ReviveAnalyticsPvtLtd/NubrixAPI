@@ -279,6 +279,45 @@ def _failureCard(query: str, errorText: str) -> dict:
         "generatedCode": f"# Failed to generate code for: {query}\n# Error: {errorText}"
     }
 
+# The client places each Panel scatter point at Number(x): numbers, true/false (1/0) and text holding a number draw;
+# other text, dates and empty values become NaN and are dropped, so a scatter where no X value draws is refused.
+def _requireNumberX(xAxis: str, draws: bool) -> None:
+    if not draws:
+        raise CustomException(
+            ValueError(f"Panel scatter X-Axis column {xAxis!r} has no value the client can draw as a number."),
+            statusCode=400,
+            uiMessage=f'A scatter chart needs numbers on the X-Axis, and "{xAxis}" has none. Pick a number column, or use a bar chart to compare its values.',
+        )
+
+
+def _pandasXDraws(values: pd.Series) -> bool:
+    values = values.dropna()
+    if isinstance(values.dtype, pd.CategoricalDtype):
+        values = values.astype(object)
+    kind = pd.api.types.infer_dtype(values, skipna=True)
+    if kind == "boolean":
+        return len(values) > 0
+    if kind in ("integer", "floating", "decimal", "mixed-integer-float"):
+        numbers = pd.to_numeric(values, errors="coerce")
+    elif kind in ("string", "mixed", "mixed-integer"):
+        numbers = pd.to_numeric(values.astype(str).str.strip(), errors="coerce")
+    else:
+        return False
+    return bool(numbers.dropna().abs().lt(float("inf")).any())
+
+
+def _polarsXDraws(lf, xAxis: str) -> bool:
+    """Reads only the X column, before the chart collects anything."""
+    import polars as pl
+    kind = lf.collect_schema()[xAxis]
+    if kind.is_numeric() or kind == pl.Boolean:
+        x = pl.col(xAxis)
+    elif kind.base_type() in (pl.String, pl.Categorical, pl.Enum):
+        x = pl.col(xAxis).cast(pl.String).str.strip_chars()
+    else:
+        return False
+    return bool(lf.select(x.cast(pl.Float64, strict=False).is_finite().any()).collect().item())
+
 class ReportingService:
     """
     Service class for generating charts and panel charts for reporting purposes.
@@ -407,6 +446,8 @@ class ReportingService:
             use_lazy = xType is None or xType.base_type() not in (pl.Categorical, pl.Enum)
 
         if use_lazy:
+            if chartType == "scatter":
+                _requireNumberX(xAxis, _polarsXDraws(lf, xAxis))
             if aggregationMetric in _AGG_POLARS:
                 finalResult = _polars_agg(lf, xAxis, yAxis, _AGG_POLARS[aggregationMetric])
             elif chartType == "table":
@@ -553,6 +594,7 @@ class ReportingService:
                 }
             }
         elif chartType == "scatter":
+            _requireNumberX(xAxis, _pandasXDraws(finalResult[xAxis]))
             response = {
                 "chartType": chartType,
                 "title": f"{chartType.capitalize()} Chart of {xAxis} vs {yAxis}",
