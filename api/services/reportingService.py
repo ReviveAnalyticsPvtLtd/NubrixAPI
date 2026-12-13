@@ -844,12 +844,17 @@ class ReportingService:
             # Scale workers with the box; cap to avoid LLM rate-limit thrash on huge batches.
             from utils.sizing import parallel_chart_workers
             max_workers = parallel_chart_workers()
-            with ThreadPoolExecutor(max_workers=max_workers, initializer=initParallelWorkflow, initargs=(mode,)) as executor:
-                futures = [
-                    executor.submit(self._generateSingleChartForParallel, metadata, details.projectId, query, userId, mode)
-                    for query in uniqueQueries
-                ]
-                responses = [f.result() for f in futures]
+
+            def runCharts() -> list[dict]:
+                with ThreadPoolExecutor(max_workers=max_workers, initializer=initParallelWorkflow, initargs=(mode,)) as executor:
+                    futures = [
+                        executor.submit(self._generateSingleChartForParallel, metadata, details.projectId, query, userId, mode)
+                        for query in uniqueQueries
+                    ]
+                    return [f.result() for f in futures]
+
+            # Waited for on a thread, so the event loop keeps serving the worker's other requests while the charts run.
+            responses = await asyncio.to_thread(runCharts)
 
             # A new automatic page is named (an LLM call with no timeout of its own) before the lock is taken; the
             # chart runs above stay outside it too.
