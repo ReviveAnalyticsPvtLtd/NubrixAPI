@@ -1,4 +1,4 @@
-"""A Panel scatter chart needs a number column on the X-Axis: the client draws each point at Number(x), so a text x draws nothing."""
+"""A Panel scatter is refused only when the client can draw none of its X values: it places each point at Number(x)."""
 
 import asyncio
 from decimal import Decimal
@@ -21,7 +21,11 @@ TABLE = pa.table({
     "refunds": [0.0, 12.5, 0.0, 3.25],
     "fee": pa.array([Decimal("1.50"), Decimal("2.25"), None, Decimal("0.75")], pa.decimal128(6, 2)),
     "paperless": [True, False, True, True],
+    # Text holding numbers: Number("90001") draws, so these charts drew before and still do.
+    "zip": ["90001", " 90002 ", None, "90003"],
+    "note": ["12", "N/A", None, "7"],
     "signed": pa.array([1_700_000_000_000_000, 1_710_000_000_000_000, None, 1_720_000_000_000_000], pa.timestamp("us")),
+    "blank": pa.array([None, None, None, None], pa.float64()),
 })
 
 
@@ -46,29 +50,57 @@ def panel(monkeypatch):
     return run
 
 
+def drawn(value):
+    """What the client's Number(x) makes of a point's x, with NaN as None."""
+    if value is None or value != value:
+        return None
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return float(value)
+
+
 @pytest.mark.parametrize("sizeClass", ["small", "large"])
 @pytest.mark.parametrize("aggregationMetric", [None, "mean"])
-@pytest.mark.parametrize("xAxis", ["contract", "paperless", "signed"])
-def test_aScatterOnANonNumberXIsRefusedInPlainWords(panel, xAxis, sizeClass, aggregationMetric):
+@pytest.mark.parametrize("xAxis", ["contract", "signed", "blank"])
+def test_aScatterWhoseXCannotDrawIsRefusedInPlainWords(panel, xAxis, sizeClass, aggregationMetric):
     with pytest.raises(CustomException) as refused:
         panel(xAxis, sizeClass, aggregationMetric=aggregationMetric)
 
     assert refused.value.statusCode == 400
     assert refused.value.uiMessage == (
-        f'A scatter chart needs a number column on the X-Axis, and "{xAxis}" is not one. '
+        f'A scatter chart needs numbers on the X-Axis, and "{xAxis}" has none. '
         "Pick a number column, or use a bar chart to compare its values."
     )
 
 
 @pytest.mark.parametrize("sizeClass", ["small", "large"])
-@pytest.mark.parametrize("xAxis", ["tenure", "refunds", "fee"])
-def test_aScatterOnANumberXStillDrawsEveryPoint(panel, xAxis, sizeClass):
+@pytest.mark.parametrize("xAxis", ["tenure", "refunds", "fee", "paperless", "zip", "note"])
+def test_aScatterWhoseXDrawsKeepsEveryPoint(panel, xAxis, sizeClass):
     points = panel(xAxis, sizeClass)["data"]["datasets"][0]["data"]
 
-    assert [None if point["x"] is None or point["x"] != point["x"] else float(point["x"]) for point in points] == [
-        None if value is None else float(value) for value in TABLE[xAxis].to_pylist()]
+    assert [drawn(point["x"]) for point in points] == [drawn(value) for value in TABLE[xAxis].to_pylist()]
+
+
+@pytest.mark.parametrize("sizeClass", ["small", "large"])
+@pytest.mark.parametrize("xAxis", ["tenure", "paperless", "zip"])
+def test_anAggregatedScatterWhoseXDrawsIsAllowed(panel, xAxis, sizeClass):
+    assert panel(xAxis, sizeClass, aggregationMetric="sum")["data"]["datasets"][0]["data"]
 
 
 @pytest.mark.parametrize("sizeClass", ["small", "large"])
 def test_aBarChartOnATextXIsStillAllowed(panel, sizeClass):
     assert panel("contract", sizeClass, chartType="bar", aggregationMetric="sum")["data"]["labels"] == ["Month-to-Month", "One Year", "Two Year"]
+
+
+def test_aLargeTableRefusesBeforeReadingTheChartColumns(panel, monkeypatch):
+    collected = []
+    real = pl.LazyFrame.collect
+    monkeypatch.setattr(pl.LazyFrame, "collect", lambda self, *a, **k: collected.append(self.collect_schema().names()) or real(self, *a, **k))
+
+    with pytest.raises(CustomException):
+        panel("signed", "large")
+
+    assert collected == []
