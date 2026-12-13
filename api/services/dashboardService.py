@@ -335,7 +335,7 @@ class DashboardService:
             list[dict]: List of dictionaries containing column metadata.
         """
         df = decodeStoredTable(projectId, tableName, readTableBytes(projectId, tableName)).to_pandas()
-        numericals = ["int64", "float64", "float32", "int32", "Int64"]
+        numericals = ["int64", "float64", "float32", "int32", "Int64", "UInt64"]
         categoricals = ["bool", "category", "object", "string"]
         datetimeTypes = ["datetime64[ns]", "datetime64[ns, tz]"]
         allColumns = list()
@@ -345,9 +345,10 @@ class DashboardService:
                 low, high = df[column].min(), df[column].max()
                 columnInfo = dict()
                 columnInfo["columnName"] = column
-                # A nullable integer column (Int64) is named int64, the name the client knows.
-                columnInfo["type"] = dtype.name.lower()
-                # An all-empty Int64 column gives pd.NA, which the JSON answer cannot hold.
+                # Nullable integer columns (Int64, and UInt64 from unsigned database columns) are named int64,
+                # the only integer name the client knows.
+                columnInfo["type"] = "int64" if dtype.name in ("Int64", "UInt64") else dtype.name
+                # An all-empty nullable integer column gives pd.NA, which the JSON answer cannot hold.
                 columnInfo["min"] = None if pd.isna(low) else low
                 columnInfo["max"] = None if pd.isna(high) else high
                 allColumns.append(columnInfo)

@@ -239,7 +239,7 @@ def test_dashboardColumnTypesListNullableIdsAsNumbersAndEachTextValueOnce(monkey
     import api.services.dashboardService as dashboard
 
     data = storedTables.writeStoredTable(
-        pd.DataFrame({"id": pd.array([1, None, 3], dtype="Int64"), "empty": pd.array([None, None, None], dtype="Int64"), "offer": ["None", None, "A"]}),
+        pd.DataFrame({"id": pd.array([1, None, 3], dtype="Int64"), "empty": pd.array([None, None, None], dtype="Int64"), "offer": ["None", None, "A"], "uid": pd.array([1, None, 9], dtype="UInt64")}),
         PROJECT, "sales",
     )
     monkeypatch.setattr(dashboard, "readTableBytes", lambda p, t: data)
@@ -248,4 +248,5 @@ def test_dashboardColumnTypesListNullableIdsAsNumbersAndEachTextValueOnce(monkey
         {"columnName": "id", "type": "int64", "min": 1, "max": 3},
         {"columnName": "empty", "type": "int64", "min": None, "max": None},
         {"columnName": "offer", "type": "object", "uniqueValues": ["None", "A"]},
+        {"columnName": "uid", "type": "int64", "min": 1, "max": 9},
     ]
