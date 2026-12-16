@@ -101,3 +101,25 @@ def test_redis_spool_keeps_one_of_two_concurrent_conflicting_measurements(isolat
     kept=creditUsageSpool.spooledUsage()[0][1]['usage']['tokensUsed']
     assert results.count('ok')==20 and all((tokens==kept)==(result=='ok') for tokens,result in zip([100,200]*20,results))
 
+
+def test_two_beats_on_real_redis_send_each_run_once(isolated_redis,monkeypatch,tmp_path):
+    client,prefix=isolated_redis
+    from datetime import datetime,timezone
+    from celery.beat import ScheduleEntry
+    from celery.schedules import crontab
+    from nubrix.triggers import beatGuard
+    from nubrix.triggers.celery import celeryApp
+    monkeypatch.setattr(beatGuard,'_client',lambda:client)
+    monkeypatch.setattr(beatGuard,'CLAIM_PREFIX',prefix+':beat:')
+    sent=[]
+    beats=[]
+    for name in ('old','new'):
+        beat=beatGuard.SingleSendScheduler(app=celeryApp,schedule_filename=str(tmp_path/name),lazy=True)
+        beat.apply_async=lambda entry,producer=None,advance=True,name=name,**_:sent.append((name,entry.name))
+        beats.append(beat)
+    for minute in range(5):
+        for beat,micros in zip(beats,(200000,100000)):
+            monkeypatch.setattr(beatGuard,'_now',lambda minute=minute,micros=micros:datetime(2026,12,17,10,minute,0,micros,tzinfo=timezone.utc))
+            for job in ('paymentOperations','notificationDispatch'):
+                beat.apply_entry(ScheduleEntry(name=job,task=job,schedule=crontab(minute='*'),app=celeryApp))
+    assert sorted(job for _,job in sent)==['notificationDispatch']*5+['paymentOperations']*5
