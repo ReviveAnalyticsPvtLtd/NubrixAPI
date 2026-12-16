@@ -101,9 +101,11 @@ class dashboardInsightsLock(dashboardConfigLock):
 
 
 class transformationLock(dashboardConfigLock):
-    """One table write (apply, rollback) or delete at a time for a transformation; takes its transformationId.
+    """One table write (apply, rollback), metadata rebuild after one, or delete at a time for a transformation;
+    takes its transformationId.
 
-    Without it a delete landing between an apply's claim and its write leaves a table no row or key points to.
+    Without it a delete landing between an apply's claim and its write leaves a table no row or key points to, and
+    one landing during the rebuild has its key written back with no file behind it.
     """
 
     _key = "transformation"
