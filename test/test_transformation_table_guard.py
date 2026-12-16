@@ -1377,19 +1377,25 @@ def test_retryIsRefusedWhenALoadTakesTheNameBeforeTheClaimIsWritten(projectStora
     assert "summary" in project.metadata
 
 
-def test_applyRacingAnotherApplyOfTheSameTransformationLeavesTheOthersTable(projectStorage):
+def test_applyRacingAnotherApplyOfTheSameTransformationWaitsForIt(projectStorage):
+    # The transformation's lock makes the second apply wait, then rewrite the table as its own.
     project = projectStorage(_FakeProject(metadata={}, rows=[_withMessages(_draftRow())]))
     _approve(project)
     service = _workspaceService(project)
-    _afterFirstCheck(service, lambda: _inAnotherRequest(lambda: _apply(project)))
+    outcome = {}
+    second = threading.Thread(target=lambda: outcome.update(
+        result=_runSync(_workspaceService(project).applyTransformation("project_1", "t1", "m1"))), daemon=True)
+    _afterFirstCheck(service, lambda: _whileBlocked(second.start, second))
 
-    with pytest.raises(CustomException) as caught:
-        _run(service, "apply")
+    # One patch around both, so the second request's thread never restores a mock over the original.
+    with mock.patch("api.services.managementService.managementService.generateMetadata"):
+        _runSync(service.applyTransformation("project_1", "t1", "m1"))
+        second.join(30)
 
-    assert caught.value.statusCode == 409
-    assert project.applied == ["sales"]
+    assert outcome["result"]["status"] == "200"
+    assert project.applied == ["sales", "sales"]
     assert project.rows[0]["latest_approved_artifact"] == {
-        "mermaid_code": "graph", "message_id": "m1", "table_name": "sales", "table_file": _recordedFile("sales", 1, b"parquet"),
+        "mermaid_code": "graph", "message_id": "m1", "table_name": "sales", "table_file": _recordedFile("sales", 2, b"parquet"),
     }
 
 
@@ -2216,3 +2222,36 @@ def test_failedRemoveOfAnUnrecordedTableKeepsItAsAnOrdinaryTable(projectStorage,
     _cleanedUpRow(project, operation)
     _deleteTable(project, "summary")
     assert "summary.parquet" not in project.fileNames
+
+
+def _whileBlocked(start, thread):
+    """Start `thread` and return once it waits on a transformation lock, or has finished because nothing stopped it."""
+    from utils import dashboardLock
+    start()
+    for _ in range(500):
+        if dashboardLock._client.waiting or not thread.is_alive():
+            return
+        threading.Event().wait(0.01)
+
+
+@pytest.mark.parametrize("operation", ["apply", "rollback"])
+def test_deleteDuringAWriteLeavesNoTableBehind(projectStorage, operation):
+    # ISS-045: a delete landing between the claim and the write removed a table not yet written, then the write
+    # put back a file with no row or key, and the write answered a misleading 409.
+    project = projectStorage(_FakeProject(metadata={"sales": {}}, tables=("sales",), rows=[_withMessages(_draftRow("summary"))]))
+    if operation == "rollback":
+        _approveAndApply(project)
+    deleting = threading.Thread(target=lambda: _delete(project), daemon=True)
+    project.duringTableWrite = lambda: _whileBlocked(deleting.start, deleting)
+
+    if operation == "apply":
+        _approve(project)
+        _apply(project)
+    else:
+        _rollbackToAfterTheApply(project)
+    deleting.join(30)
+
+    assert not deleting.is_alive()
+    assert project.rows == []
+    assert "summary.parquet" not in project.fileNames
+    assert list(project.metadata) == ["sales"]

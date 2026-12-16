@@ -16,6 +16,7 @@ from api.models import TransformationAgentResponse
 from api.commons import client, tableFileState, updateProjectModifiedAt
 from utils.projectStorage import authHeaders, objectUrl, readJson
 from utils.logger import logger
+from utils.dashboardLock import transformationLock
 from utils.sandboxSlots import BUSY_MESSAGE, isBusy
 from utils.sandboxThreads import runInSandboxThread
 from typing import TYPE_CHECKING
@@ -774,12 +775,13 @@ class TransformationService:
                 )
 
             # Checked here, not at approve: an upload can take the name while the code runs.
-            self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
-            self._record_applied_artifact(projectId, transformationId, {
-                "mermaid_code": artifact.get("code"),
-                "message_id": messageId,
-                "table_name": newTransformedTableName,
-            }, parquetBytes)
+            with transformationLock(transformationId):
+                self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
+                self._record_applied_artifact(projectId, transformationId, {
+                    "mermaid_code": artifact.get("code"),
+                    "message_id": messageId,
+                    "table_name": newTransformedTableName,
+                }, parquetBytes)
 
             artifact["is_approved"] = True
             target_msg["artifact"] = artifact
@@ -861,14 +863,15 @@ class TransformationService:
                     tableName=newTransformedTableName,
                 )
                 # The table may have been deleted and its name taken since that checkpoint was applied.
-                self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
-                
-                # Update latest approved artifact to point to this checkpoint
-                self._record_applied_artifact(projectId, transformationId, {
-                    "mermaid_code": (lastApprovedMsg.get("artifact") or {}).get("code"),
-                    "message_id": lastApprovedMsg.get("message_id"),
-                    "table_name": newTransformedTableName,
-                }, parquetBytes)
+                with transformationLock(transformationId):
+                    self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
+
+                    # Update latest approved artifact to point to this checkpoint
+                    self._record_applied_artifact(projectId, transformationId, {
+                        "mermaid_code": (lastApprovedMsg.get("artifact") or {}).get("code"),
+                        "message_id": lastApprovedMsg.get("message_id"),
+                        "table_name": newTransformedTableName,
+                    }, parquetBytes)
                 
                 # Keep the approved checkpoint's status intact
                 approvedArtifact = lastApprovedMsg.get("artifact") or {}
@@ -891,7 +894,7 @@ class TransformationService:
                 self.supabase.table("transformations").update({
                     "latest_approved_artifact": None,
                 }).eq("transformation_id", transformationId).execute()
-            
+        
             # Save truncated list to DB
             self._save_messages_to_db(projectId=projectId, transformationId=transformationId, messages=truncatedMessages)
 
@@ -987,36 +990,38 @@ class TransformationService:
     async def deleteTransformation(self, projectId: str, transformationId: str, userId: str | None = None) -> dict:
         """Delete a transformation workspace and its associated parquet file if it exists."""
         try:
-            # 1. Fetch transformation to find the associated table name
-            row = self._ensure_transformation(projectId=projectId, transformationId=transformationId)
-            appliedTable = None
-            latest_approved = row.get("latest_approved_artifact")
-            if latest_approved and isinstance(latest_approved, dict):
-                appliedTable = latest_approved.get("table_name")
-            transformationName = row.get("transformation_name")
-            tableName = self._sanitizeTableName(transformationName if transformationName else "table")
+            # An apply or rollback writing this transformation's table finishes first, so its table is removed too.
+            async with transformationLock(transformationId):
+                # 1. Fetch transformation to find the associated table name
+                row = self._ensure_transformation(projectId=projectId, transformationId=transformationId)
+                appliedTable = None
+                latest_approved = row.get("latest_approved_artifact")
+                if latest_approved and isinstance(latest_approved, dict):
+                    appliedTable = latest_approved.get("table_name")
+                transformationName = row.get("transformation_name")
+                tableName = self._sanitizeTableName(transformationName if transformationName else "table")
 
-            # 2. Remove the table from storage, metadata.json and the caches. Each step is safe to
-            # repeat, and the row goes last: a failure here keeps it, so the delete can be retried.
-            try:
-                if appliedTable:
-                    self._remove_table_if_unchanged(projectId, transformationId, latest_approved)
-                # With no artifact the row owns no file: one under its name is an upload, so leave its key.
-                elif not self._table_file_exists(projectId, tableName):
-                    self._remove_table_from_metadata(projectId, tableName)
-                    forget_table(projectId, tableName)
-            except Exception as e:
-                exception = CustomException(e, statusCode=503, uiMessage="We could not delete this transformation right now. Please try again.")
-                logger.error(exception)
-                raise exception
+                # 2. Remove the table from storage, metadata.json and the caches. Each step is safe to
+                # repeat, and the row goes last: a failure here keeps it, so the delete can be retried.
+                try:
+                    if appliedTable:
+                        self._remove_table_if_unchanged(projectId, transformationId, latest_approved)
+                    # With no artifact the row owns no file: one under its name is an upload, so leave its key.
+                    elif not self._table_file_exists(projectId, tableName):
+                        self._remove_table_from_metadata(projectId, tableName)
+                        forget_table(projectId, tableName)
+                except Exception as e:
+                    exception = CustomException(e, statusCode=503, uiMessage="We could not delete this transformation right now. Please try again.")
+                    logger.error(exception)
+                    raise exception
 
-            # 3. Delete the transformation row from database
-            try:
-                self.supabase.table("transformations").delete().eq("project_id", projectId).eq("transformation_id", transformationId).execute()
-            except Exception as e:
-                exception = CustomException(e, statusCode=503, uiMessage="We could not delete this transformation right now. Please try again.")
-                logger.error(exception)
-                raise exception
+                # 3. Delete the transformation row from database
+                try:
+                    self.supabase.table("transformations").delete().eq("project_id", projectId).eq("transformation_id", transformationId).execute()
+                except Exception as e:
+                    exception = CustomException(e, statusCode=503, uiMessage="We could not delete this transformation right now. Please try again.")
+                    logger.error(exception)
+                    raise exception
 
             updateProjectModifiedAt(projectId)
             return {"status": "200", "message": "Transformation deleted successfully."}
