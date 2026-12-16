@@ -34,6 +34,7 @@ from nubrix.triggers.tasks.databaseImportTask import (
     importBatch,
 )
 from nubrix.triggers.tasks import scanBatchTask
+from nubrix.triggers.redisTimeouts import REDIS_TIMEOUT_SETTINGS
 from celery.schedules import crontab
 from celery.signals import setup_logging
 from celery import Celery
@@ -44,6 +45,7 @@ APP_NAME = "NubrixAI"
 _redisUrl = f'redis://default:{os.environ.get("REDIS_PASSWORD")}@{os.environ.get("REDIS_HOST")}:{os.environ.get("REDIS_PORT")}'
 
 celeryApp = Celery(APP_NAME, broker=_redisUrl, backend=_redisUrl)
+celeryApp.conf.update(REDIS_TIMEOUT_SETTINGS)
 
 
 @setup_logging.connect
