@@ -70,8 +70,34 @@ def test_sql_usage_outage_recovers_original_measurement_once(payment,isolated_re
     context=credits.admit(evidence.userId,'reporting_query','outage-measurement')
     before=credits.balanceSnapshot(evidence.userId)['remaining_tokens']
     monkeypatch.setenv('CREDIT_USAGE_SPOOL_DIR',str(tmp_path/'private-spool'))
+    client,prefix=isolated_redis
+    from api.services.credits import creditUsageSpool
+    monkeypatch.setattr(creditUsageSpool,'_client',lambda:client)
+    monkeypatch.setattr(creditUsageSpool,'SPOOL_KEY',prefix+':usage-spool')
     from api.services.credits.creditUsageSpool import retainUsage,recoverSpooledUsage
     retainUsage(context,1234,'provider-result')
     assert recoverSpooledUsage(credits)=={'settled':1,'errors':0}
     assert recoverSpooledUsage(credits)=={'settled':0,'errors':0}
     assert credits.balanceSnapshot(evidence.userId)['remaining_tokens']==before-1234
+    assert client.hlen(prefix+':usage-spool')==0
+
+
+def test_redis_spool_keeps_one_of_two_concurrent_conflicting_measurements(isolated_redis,monkeypatch):
+    client,prefix=isolated_redis
+    from concurrent.futures import ThreadPoolExecutor
+    from api.services.credits import creditUsageSpool
+    from test.test_credit_usage_spool_concurrency import context
+    monkeypatch.setattr(creditUsageSpool,'_client',lambda:client)
+    monkeypatch.setattr(creditUsageSpool,'SPOOL_KEY',prefix+':usage-spool')
+    def retain(tokens):
+        try:
+            creditUsageSpool.retainUsage(context(),tokens,'run')
+            return 'ok'
+        except ValueError:
+            return 'conflict'
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(retain,[100,200]*20))
+    assert client.hlen(prefix+':usage-spool')==1
+    kept=creditUsageSpool.spooledUsage()[0][1]['usage']['tokensUsed']
+    assert results.count('ok')==20 and all((tokens==kept)==(result=='ok') for tokens,result in zip([100,200]*20,results))
+

@@ -3,7 +3,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jose import jwt
-from test.test_manual_obligation_reports import obligations
+from test.test_manual_obligation_reports import obligations, spool
 from test.test_billing_notification_revisions import deliveries
 from test.test_manual_billing_runtime import database
 

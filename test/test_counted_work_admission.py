@@ -89,6 +89,10 @@ def test_report_outage_retains_measured_usage_for_recovery(checkout_database,mon
     from api.services.credits.creditUsageSpool import recoverSpooledUsage
     repository,path=checkout_database
     paid_then_request(checkout_database,'monthly_prepaid','topup')
+    from test.test_credit_usage_spool_concurrency import FakeRedis
+    from api.services.credits import creditUsageSpool
+    spooled=FakeRedis()
+    monkeypatch.setattr(creditUsageSpool,'_client',lambda:spooled)
     monkeypatch.setenv('CREDIT_USAGE_SPOOL_DIR',str(tmp_path/'usage-spool'))
     monkeypatch.setattr('api.services.billing.manualBillingRepository.getManualBillingRepository',lambda:repository)
     with patch('api.services.credits.manualCreditRepository.datetime',wraps=datetime) as clock:
@@ -98,7 +102,7 @@ def test_report_outage_retains_measured_usage_for_recovery(checkout_database,mon
         with patch.object(ManualCreditRepository,'reportUsage',side_effect=RuntimeError('SQL unavailable')):
             with pytest.raises(RuntimeError):
                 creditService.settleCreditOperation(context,4321,'provider-run')
-        assert len(list((tmp_path/'usage-spool').glob('*.json')))==1
+        assert len(spooled.hkeys(creditUsageSpool.SPOOL_KEY))==1
         assert recoverSpooledUsage(ManualCreditRepository(repository))=={'settled':1,'errors':0}
         assert recoverSpooledUsage(ManualCreditRepository(repository))=={'settled':0,'errors':0}
     assert read_row(path,'credit_balances')['remaining_tokens']==before-4321
