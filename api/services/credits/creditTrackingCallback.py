@@ -97,7 +97,8 @@ class CreditTrackingCallback(BaseCallbackHandler):
                 if runId is None:
                     raise ValueError("LLM_RUN_ID_REQUIRED_FOR_DURABLE_USAGE")
                 if self._unsettled is not None:
-                    self._unsettled.append((totalTokens, str(runId)))
+                    # With the admission it ran under, as an immediate settle would use.
+                    self._unsettled.append((self._context, totalTokens, str(runId)))
                     return
                 from api.services.credits.creditService import creditService
                 creditService.settleCreditOperation(self._context,totalTokens,str(runId))
@@ -113,6 +114,6 @@ class CreditTrackingCallback(BaseCallbackHandler):
         """Charge the usage settleLater held back. Each call is charged once, however often this runs."""
         from api.services.credits.creditService import creditService
         while self._unsettled:
-            totalTokens, runId = self._unsettled[0]
-            creditService.settleCreditOperation(self._context, totalTokens, runId)
+            context, totalTokens, runId = self._unsettled[0]
+            creditService.settleCreditOperation(context, totalTokens, runId)
             self._unsettled.pop(0)
