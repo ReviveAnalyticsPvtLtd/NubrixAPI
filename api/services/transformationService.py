@@ -797,7 +797,9 @@ class TransformationService:
             try:
                 from api.services.managementService import managementService
                 logger.info(f"Regenerating metadata for project {projectId} after applying transformation...")
-                managementService.generateMetadata(projectId=projectId, userId=userId)
+                # A delete landing during the rebuild would have its key written back, so it waits for this.
+                with transformationLock(transformationId):
+                    managementService.generateMetadata(projectId=projectId, userId=userId)
             except Exception as e:
                 logger.warning(f"Failed to generate metadata for project {projectId} after apply: {e}")
 
@@ -924,7 +926,8 @@ class TransformationService:
             # Regenerate metadata.json
             try:
                 from api.services.managementService import managementService
-                managementService.generateMetadata(projectId=projectId, userId=userId)
+                with transformationLock(transformationId):
+                    managementService.generateMetadata(projectId=projectId, userId=userId)
             except Exception as e:
                 logger.warning(f"Failed to generate metadata after rollback: {e}")
                 

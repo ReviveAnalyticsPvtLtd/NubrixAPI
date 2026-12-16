@@ -2224,6 +2224,14 @@ def test_failedRemoveOfAnUnrecordedTableKeepsItAsAnOrdinaryTable(projectStorage,
     assert "summary.parquet" not in project.fileNames
 
 
+def _rollbackRacingItsDelete(run):
+    """A delete that waited on the lock may finish before the rollback reads its messages back; then it answers not found."""
+    try:
+        run()
+    except CustomException as error:
+        assert "Transformation not found." in str(error)
+
+
 def _whileBlocked(start, thread):
     """Start `thread` and return once it waits on a transformation lock, or has finished because nothing stopped it."""
     from utils import dashboardLock
@@ -2248,7 +2256,37 @@ def test_deleteDuringAWriteLeavesNoTableBehind(projectStorage, operation):
         _approve(project)
         _apply(project)
     else:
-        _rollbackToAfterTheApply(project)
+        _rollbackRacingItsDelete(lambda: _rollbackToAfterTheApply(project))
+    deleting.join(30)
+
+    assert not deleting.is_alive()
+    assert project.rows == []
+    assert "summary.parquet" not in project.fileNames
+    assert list(project.metadata) == ["sales"]
+
+
+@pytest.mark.parametrize("operation", ["apply", "rollback"])
+def test_deleteDuringTheMetadataRebuildLeavesNoKeyBehind(projectStorage, operation):
+    # ISS-067: the rebuild after a write read metadata.json, a delete removed the file and its key, then the rebuild
+    # uploaded what it read, so the table stayed listed with no file behind it.
+    project = projectStorage(_FakeProject(metadata={"sales": {}}, tables=("sales",), rows=[_withMessages(_draftRow("summary"))]))
+    _approveAndApply(project)
+    deleting = threading.Thread(target=lambda: _delete(project), daemon=True)
+
+    def staleRebuild(projectId, userId=None):
+        read = {**project.metadata, **{name.removesuffix(".parquet"): {} for name in project.fileNames if name.endswith(".parquet")}}
+        _whileBlocked(deleting.start, deleting)
+        project.metadata.clear()
+        project.metadata.update(read)
+
+    with mock.patch("api.services.managementService.managementService.generateMetadata", side_effect=staleRebuild):
+        if operation == "apply":
+            _runSync(_workspaceService(project).applyTransformation("project_1", "t1", "m1"))
+        else:
+            project.rows[0]["messages"].append({"message_id": "m2", "role": "user", "content": "more"})
+            service = _workspaceService(project)
+            service.getMessages = mock.AsyncMock(return_value=[])
+            _rollbackRacingItsDelete(lambda: _runSync(service.rollbackTransformation("project_1", "t1", "m2")))
     deleting.join(30)
 
     assert not deleting.is_alive()
