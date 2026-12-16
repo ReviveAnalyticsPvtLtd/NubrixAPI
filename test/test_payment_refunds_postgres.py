@@ -322,6 +322,7 @@ def test_erased_owner_refund_uses_retained_authority(drafts,monkeypatch):
 def test_obligation_report_exposes_operation_and_one_actionable_case(drafts,monkeypatch):
     from api.services.billing.manualObligationReport import listObligations
     repo,provider,intent,evidence,service=closedCapture(drafts,monkeypatch)
+    monkeypatch.setattr('api.services.credits.creditUsageSpool.spooledUsage',lambda:[])  # the usage spool is in Redis, empty here
     op=reserved(drafts[3], evidence)
     repo.escalateOperationOnce(str(op['id']),'PAYMENT_REFUND_OVERDUE')
     report=listObligations(repo,limit=500)
@@ -481,6 +482,7 @@ def test_broken_storage_protection_disables_purchase_actions(drafts,monkeypatch,
 def test_completed_refund_is_no_longer_reported_as_a_financial_obligation(drafts,monkeypatch):
     from api.services.billing.manualObligationReport import listObligations
     repo,provider,intent,evidence,service=closedCapture(drafts,monkeypatch)
+    monkeypatch.setattr('api.services.credits.creditUsageSpool.spooledUsage',lambda:[])  # the usage spool is in Redis, empty here
     provider.refundStatus='processed'
     op=reserved(drafts[3], evidence)
     assert service.execute(str(op['id']))['state']=='succeeded'

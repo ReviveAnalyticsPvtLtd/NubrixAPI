@@ -179,3 +179,5 @@ celeryApp.conf.beat_schedule = {
     "scan-batch-maintenance-daily": {"task": scanBatchTask.MAINTENANCE_TASK, "schedule": crontab(minute=30, hour=4)},
 }
 celeryApp.conf.timezone = "UTC"
+# Overlapping deploys run two beats; this one sends each scheduled run once (ISS-066).
+celeryApp.conf.beat_scheduler = "nubrix.triggers.beatGuard:SingleSendScheduler"

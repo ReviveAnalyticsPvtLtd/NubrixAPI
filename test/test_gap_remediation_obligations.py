@@ -2,7 +2,7 @@ import json
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from test.test_manual_billing_runtime import database, USER, NOW, seed_payment, sqlTransaction, read_row, SqlConnection, SqlCursor
-from test.test_manual_obligation_reports import obligations
+from test.test_manual_obligation_reports import obligations, spool
 from test.test_billing_notification_revisions import deliveries
 from test.test_manual_checkout_http import checkout_database
 from test.test_manual_payment_entrypoints import paid_then_request

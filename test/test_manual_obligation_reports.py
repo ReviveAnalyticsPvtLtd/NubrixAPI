@@ -5,7 +5,16 @@ from test.test_manual_billing_runtime import database,sqlTransaction,USER,NOW
 
 
 @pytest.fixture
-def obligations(deliveries):
+def spool(monkeypatch):
+    from api.services.credits import creditUsageSpool
+    from test.test_credit_usage_spool_concurrency import FakeRedis
+    client=FakeRedis()
+    monkeypatch.setattr(creditUsageSpool,'_client',lambda:client)
+    return client
+
+
+@pytest.fixture
+def obligations(deliveries,spool):
     deliveryRepo,path=deliveries
     with sqlTransaction(path) as db:
         # Same timestamps exercise the ID tie-breaker rather than timestamp-only pagination.
@@ -74,3 +83,21 @@ def test_terminal_ambiguous_delivery_remains_an_operator_obligation(obligations,
     assert delivery['category']=='delivery_ambiguous'
     assert delivery['safeAction']=='reconcile_original_tracking_tag'
     assert delivery['userId'] is None
+
+
+def test_usage_spooled_in_redis_is_reported_with_its_tokens(obligations):
+    from api.services.credits.creditUsageSpool import retainUsage
+    from test.test_credit_usage_spool_concurrency import context
+    service,_=obligations
+    retainUsage(context(),321,'run')
+    page=service.listManualObligations(limit=50)
+    [row]=[row for row in page['items'] if row['source']=='usage_spool']
+    assert row['tokensUsed']==321 and page['totals']['usage_spooled']==1 and page['available']
+
+
+def test_unreadable_usage_spool_makes_the_report_unavailable(obligations,monkeypatch):
+    from api.services.credits import creditUsageSpool
+    service,_=obligations
+    monkeypatch.setattr(creditUsageSpool,'_client',lambda:(_ for _ in ()).throw(ConnectionError('Redis down')))
+    page=service.listManualObligations(limit=50)
+    assert not page['available'] and 'usage_spool_unreadable' in page['errors']

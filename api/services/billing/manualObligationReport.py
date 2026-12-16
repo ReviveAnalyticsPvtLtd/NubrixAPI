@@ -158,26 +158,25 @@ def listObligations(repository, limit=100, cursor=None):
         project(source,row,row['obligation_category'],'reconcile_payment_refund')
         rows[-1].update(state=row.get('state'),
             reasonCode=row.get('error_code'),caseReference=row.get('escalation_reference'))
-    from api.services.credits.creditUsageSpool import spoolDirectory
-    spoolPaths = sorted(spoolDirectory().glob('*.json'), key=lambda path:(path.stat().st_mtime,path.stem))
-    totals['usage_spooled'] += len(spoolPaths)
-    if not spoolPaths:
+    from api.services.credits.creditUsageSpool import spooledUsage
+    try:
+        spooled = sorted(spooledUsage(), key=lambda item:(item[1]['spooledAt'],item[0]))
+    except Exception:
+        spooled = []
+        errors.append('usage_spool_unreadable')
+    totals['usage_spooled'] += len(spooled)
+    if not spooled:
         totals.pop('usage_spooled',None)
     spoolSeen = 0
-    for path in spoolPaths:
-        stamp=datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat()
-        if after and (stamp,'usage_spool:'+path.stem)<=after:
+    for key,entry in spooled:
+        if after and (entry['spooledAt'],'usage_spool:'+key)<=after:
             continue
         if spoolSeen>=limit+1:
             break
         spoolSeen+=1
-        try:
-            data=json.loads(path.read_text(encoding='utf-8'))
-            project('usage_spool',{'id':path.stem,'user_id':None,'metadata_json':{},
-                'occurred_at':datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(),
-                'event_status':'PENDING'},'usage_spooled','recover_original_usage')
-            rows[-1]['tokensUsed']=data.get('tokensUsed')
-        except Exception: errors.append('usage_spool_unreadable')
+        project('usage_spool',{'id':key,'user_id':None,'metadata_json':{},
+            'occurred_at':entry['spooledAt'],'event_status':'PENDING'},'usage_spooled','recover_original_usage')
+        rows[-1]['tokensUsed']=entry['usage'].get('tokensUsed')
     rows.sort(key=lambda row:(row['occurredAt'],row['source']+':'+row['id']))
     totals=dict(totals)
     remaining=[row for row in rows if after is None or (row['occurredAt'],row['source']+':'+row['id']) > after]
