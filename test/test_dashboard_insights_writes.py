@@ -1,13 +1,18 @@
-"""dashboardInsights.json writers take turns on the project's lock (ISS-045)."""
+"""dashboardInsights.json writers take turns on the project's lock, and a page insight is charged only once it is saved
+(ISS-045)."""
 
 import copy
 import json
 import threading
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from test.test_manual_billing_runtime import NOW, USER, database, read_row  # noqa: F401  (database: fixture)
+from test.test_manual_checkout_http import checkout_database  # noqa: F401  (fixture)
+from test.test_manual_payment_entrypoints import paid_then_request
 from utils import dashboardLock
 
 
@@ -41,6 +46,22 @@ class _Storage:
         if hook:
             hook()
         self.records = json.loads(file)
+
+
+class _Model:
+    """Reports 1000 tokens through the callbacks, as a real model call does, then returns insights."""
+
+    def __init__(self, storage, failReadAfterwards=False):
+        self.storage = storage
+        self.failReadAfterwards = failReadAfterwards
+
+    def getInsights(self, payloadText, context=None, callbacks=None):
+        usage = SimpleNamespace(message=SimpleNamespace(usage_metadata={"total_tokens": 1000}))
+        for callback in callbacks or []:
+            callback.on_llm_end(SimpleNamespace(generations=[[usage]]), run_id="model-run")
+        if self.failReadAfterwards:
+            self.storage.readFailure = ConnectionError("storage unavailable")
+        return {"diagnostic_insights": ["fresh"], "prescriptive_actions": [], "missing_data": []}
 
 
 @pytest.fixture
@@ -95,3 +116,55 @@ def test_statusUpdateDuringAPageSaveIsKept(storage):
 
     assert {record["id"]: record["status"] for record in storage.records}["kept"] == "accepted"
     assert "page_1" in [record["pageId"] for record in storage.records]
+
+
+@pytest.fixture
+def paidUser(checkout_database, monkeypatch):
+    repository, path = checkout_database
+    paid_then_request(checkout_database, "monthly_prepaid", "topup")
+    monkeypatch.setattr("api.services.billing.manualBillingRepository.getManualBillingRepository", lambda: repository)
+    with patch("api.services.credits.manualCreditRepository.datetime", wraps=datetime) as clock:
+        clock.now.return_value = NOW
+        yield lambda: read_row(path, "credit_balances")["remaining_tokens"]
+
+
+def _generate(service):
+    from api.models import ImageToInsightsModel
+    return service.getInsightsFromImage(ImageToInsightsModel(projectId="project_1", pageId="page_1", refresh=True), USER)
+
+
+def test_aReadFailingAfterTheModelRanChargesNothing(storage, paidUser):
+    before = paidUser()
+    service = _service(storage, _Model(storage, failReadAfterwards=True))
+
+    with pytest.raises(Exception, match="storage unavailable"):
+        _generate(service)
+
+    assert paidUser() == before
+    assert "page_1" not in [record["pageId"] for record in storage.records]
+
+
+def test_aSavedInsightIsChargedOnce(storage, paidUser):
+    before = paidUser()
+
+    assert _generate(_service(storage, _Model(storage)))["source"] == "generated"
+
+    assert paidUser() == before - 1000
+
+
+def test_aSaveThatCannotGetTheLockAnswersBusyAndChargesNothing(storage, paidUser, monkeypatch):
+    from utils.dashboardLock import DashboardBusyError
+    before = paidUser()
+    monkeypatch.setattr(dashboardLock, "WAIT_SECONDS", 0.1)
+    held = dashboardLock.dashboardInsightsLock("project_1")
+    held.__enter__()
+    try:
+        with pytest.raises(DashboardBusyError) as caught:
+            _generate(_service(storage, _Model(storage)))
+        with pytest.raises(DashboardBusyError):
+            _service(storage).updateDashboardInsightStatus("project_1", "kept", "accepted")
+    finally:
+        held.__exit__()
+
+    assert caught.value.statusCode == 503
+    assert paidUser() == before

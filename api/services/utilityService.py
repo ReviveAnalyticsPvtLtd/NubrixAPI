@@ -153,14 +153,13 @@ class UtilityService:
             if userId:
                 context["userId"] = userId
 
-            insightCallbacks = []
-            if userId:
-                insightCallbacks.append(CreditTrackingCallback(userId=userId, operationType="image_to_insights"))
+            # Charged once the insight is saved: a save that fails after the model ran costs nothing.
+            creditCallback = CreditTrackingCallback(userId=userId, operationType="image_to_insights", settleLater=True) if userId else None
 
             insights = self.imageToInsightsModule.getInsights(
                 payloadText=payloadText,
                 context=context,
-                callbacks=insightCallbacks if insightCallbacks else None,
+                callbacks=[creditCallback] if creditCallback else None,
             )
 
             record = self._persistDashboardInsight(
@@ -169,6 +168,8 @@ class UtilityService:
                 insights=insights,
                 cacheKey=cacheKey,
             )
+            if creditCallback:
+                creditCallback.settle()
 
             return self._formatDashboardInsightResponse(
                 record=record,
