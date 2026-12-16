@@ -24,6 +24,7 @@ import uuid
 import os
 import io
 from utils.projectStorage import readJson
+from utils.dashboardLock import DashboardBusyError, dashboardInsightsLock
 
 VALID_INSIGHT_STATUSES = {"new", "accepted", "rejected", "implemented"}
 
@@ -152,14 +153,13 @@ class UtilityService:
             if userId:
                 context["userId"] = userId
 
-            insightCallbacks = []
-            if userId:
-                insightCallbacks.append(CreditTrackingCallback(userId=userId, operationType="image_to_insights"))
+            # Charged once the insight is saved: a save that fails after the model ran costs nothing.
+            creditCallback = CreditTrackingCallback(userId=userId, operationType="image_to_insights", settleLater=True) if userId else None
 
             insights = self.imageToInsightsModule.getInsights(
                 payloadText=payloadText,
                 context=context,
-                callbacks=insightCallbacks if insightCallbacks else None,
+                callbacks=[creditCallback] if creditCallback else None,
             )
 
             record = self._persistDashboardInsight(
@@ -168,12 +168,16 @@ class UtilityService:
                 insights=insights,
                 cacheKey=cacheKey,
             )
+            if creditCallback:
+                creditCallback.settle()
 
             return self._formatDashboardInsightResponse(
                 record=record,
                 source="generated",
                 cacheHit=False,
             )
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
@@ -259,20 +263,21 @@ class UtilityService:
                 "cacheVersion": 2,
             }
 
-            existing = [
-                item for item in self._loadDashboardInsightsFile(projectId)
-                if isinstance(item, dict) and item.get("pageId") != pageId
-            ]
-            records = existing + [record]
+            with dashboardInsightsLock(projectId):
+                existing = [
+                    item for item in self._loadDashboardInsightsFile(projectId)
+                    if isinstance(item, dict) and item.get("pageId") != pageId
+                ]
+                records = existing + [record]
 
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(records, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                self.client.storage.from_("AnalyticsHub").upload(
-                    path=f"{projectId}/dashboardInsights.json",
-                    file=buffer.getvalue(),
-                    file_options={"upsert": "true"},
-                )
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(records, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    self.client.storage.from_("AnalyticsHub").upload(
+                        path=f"{projectId}/dashboardInsights.json",
+                        file=buffer.getvalue(),
+                        file_options={"upsert": "true"},
+                    )
             logger.info(f"Dashboard insight persisted for project {projectId}, page {pageId}.")
             return record
         except Exception as e:
@@ -343,28 +348,31 @@ class UtilityService:
             if status not in VALID_INSIGHT_STATUSES:
                 raise ValueError(f"Invalid status '{status}'. Must be one of {VALID_INSIGHT_STATUSES}.")
 
-            records = self._loadDashboardInsightsFile(projectId)
-            updatedRecord = None
-            for record in records:
-                if record.get("id") == insightId:
-                    record["status"] = status
-                    updatedRecord = record
-                    break
+            with dashboardInsightsLock(projectId):
+                records = self._loadDashboardInsightsFile(projectId)
+                updatedRecord = None
+                for record in records:
+                    if record.get("id") == insightId:
+                        record["status"] = status
+                        updatedRecord = record
+                        break
 
-            if updatedRecord is None:
-                raise ValueError(f"Insight record '{insightId}' not found in project '{projectId}'.")
+                if updatedRecord is None:
+                    raise ValueError(f"Insight record '{insightId}' not found in project '{projectId}'.")
 
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(records, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                self.client.storage.from_("AnalyticsHub").upload(
-                    path=f"{projectId}/dashboardInsights.json",
-                    file=buffer.getvalue(),
-                    file_options={"upsert": "true"},
-                )
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(records, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    self.client.storage.from_("AnalyticsHub").upload(
+                        path=f"{projectId}/dashboardInsights.json",
+                        file=buffer.getvalue(),
+                        file_options={"upsert": "true"},
+                    )
 
             logger.info(f"Dashboard insight {insightId} status updated to '{status}'.")
             return updatedRecord
+        except DashboardBusyError:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)

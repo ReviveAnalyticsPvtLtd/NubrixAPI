@@ -123,7 +123,8 @@ async def getInsightsFromImage(imageToInsights: ImageToInsightsModel, user: User
     """
     await asyncio.to_thread(requireProjectOwner, imageToInsights.projectId, user)
     try:
-        insights = utilityService.getInsightsFromImage(imageToInsights=imageToInsights, userId=user.userId)
+        # Off the loop: the model call and a wait on the insights lock both block.
+        insights = await asyncio.to_thread(utilityService.getInsightsFromImage, imageToInsights=imageToInsights, userId=user.userId)
         return ORJSONResponse(status_code=200, content=insights)
     except CustomException as e:
         raiseHttpException(e)
@@ -161,7 +162,8 @@ async def updateDashboardInsightStatus(body: UpdateDashboardInsightStatus, user:
     """
     await asyncio.to_thread(requireProjectOwner, body.projectId, user)
     try:
-        record = utilityService.updateDashboardInsightStatus(
+        record = await asyncio.to_thread(
+            utilityService.updateDashboardInsightStatus,
             projectId=body.projectId,
             insightId=body.insightId,
             status=body.status,

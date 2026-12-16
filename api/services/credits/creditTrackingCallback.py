@@ -40,7 +40,8 @@ class CreditTrackingCallback(BaseCallbackHandler):
     """
 
     def __init__(self, userId: str, operationType: str, operationId: str | None = None,
-                 creditPeriodId: str | None = None, lifecycleId: str | None = None):
+                 creditPeriodId: str | None = None, lifecycleId: str | None = None, settleLater: bool = False):
+        """settleLater holds each call's usage until settle(), so a caller can charge only for a result it kept."""
         super().__init__()
         self.userId = userId
         self.operationType = operationType
@@ -48,6 +49,7 @@ class CreditTrackingCallback(BaseCallbackHandler):
         self.creditPeriodId = creditPeriodId
         self.lifecycleId = lifecycleId
         self._context = None
+        self._unsettled = [] if settleLater else None
         self._admit()
 
     def _admit(self) -> None:
@@ -94,6 +96,10 @@ class CreditTrackingCallback(BaseCallbackHandler):
                 runId = kwargs.get("run_id")
                 if runId is None:
                     raise ValueError("LLM_RUN_ID_REQUIRED_FOR_DURABLE_USAGE")
+                if self._unsettled is not None:
+                    # With the admission it ran under, as an immediate settle would use.
+                    self._unsettled.append((self._context, totalTokens, str(runId)))
+                    return
                 from api.services.credits.creditService import creditService
                 creditService.settleCreditOperation(self._context,totalTokens,str(runId))
         except Exception as e:
@@ -103,3 +109,11 @@ class CreditTrackingCallback(BaseCallbackHandler):
             )
             if self._context is not None:
                 raise
+
+    def settle(self) -> None:
+        """Charge the usage settleLater held back. Each call is charged once, however often this runs."""
+        from api.services.credits.creditService import creditService
+        while self._unsettled:
+            context, totalTokens, runId = self._unsettled[0]
+            creditService.settleCreditOperation(context, totalTokens, runId)
+            self._unsettled.pop(0)
