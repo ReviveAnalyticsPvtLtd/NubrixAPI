@@ -20,4 +20,7 @@ def getBillingRedisClient() -> redis.Redis:
         port=int(os.environ.get("REDIS_PORT", 6379)),
         password=os.environ.get("REDIS_PASSWORD", None),
         decode_responses=True,
+        # Beat claims and the usage spool must fail, not hang, on a Redis that stops answering (ISS-068).
+        socket_connect_timeout=5,
+        socket_timeout=10,
     )
