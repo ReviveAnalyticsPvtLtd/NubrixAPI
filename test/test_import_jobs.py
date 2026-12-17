@@ -206,4 +206,5 @@ def test_defaultClientIsBuiltLazilyFromEnv(monkeypatch):
     monkeypatch.setenv("REDIS_PASSWORD", "pw")
     assert jobs.get("p1") is None
     jobs.get("p1")
-    assert created == [{"host": "redis.invalid", "port": 6380, "password": "pw"}]
+    assert created == [{"host": "redis.invalid", "port": 6380, "password": "pw",
+                        "socket_connect_timeout": 5, "socket_timeout": 10}]
