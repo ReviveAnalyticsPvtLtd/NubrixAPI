@@ -67,6 +67,8 @@ class TransformationService:
             host=os.environ["REDIS_HOST"],
             port=int(os.environ["REDIS_PORT"]),
             password=os.environ["REDIS_PASSWORD"],
+            socket_connect_timeout=5,
+            socket_timeout=10,
         )
 
     def _sse(self, event: str, payload: dict) -> str:
