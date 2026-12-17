@@ -48,6 +48,8 @@ class RenewalLifecycleTask:
             port=int(os.environ.get("REDIS_PORT", 6379)),
             password=os.environ.get("REDIS_PASSWORD", None),
             decode_responses=True,
+            socket_connect_timeout=5,
+            socket_timeout=10,
         )
 
     def execute(self) -> dict:
