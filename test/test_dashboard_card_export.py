@@ -29,8 +29,8 @@ def _request(chartType="card") -> str:
     }))
 
 
-def _details(data, code=None, chartType="card") -> ExportToDashboard:
-    return ExportToDashboard(projectId="p1", page="pg", chartType=chartType, title="Total orders", label="Orders",
+def _details(data, code=None, chartType="card", label="Orders") -> ExportToDashboard:
+    return ExportToDashboard(projectId="p1", page="pg", chartType=chartType, title="Total orders", label=label,
                              data=data, layout={"x": 0}, generatedCode=_request(chartType) if code is None else code)
 
 
@@ -375,6 +375,28 @@ def test_shortTextCardKeepsTheTextWhenTheRunShowsSomethingElse(monkeypatch, valu
     service.exportToDashboard(_details("21.37M"))
 
     assert _saved(service)["data"] == "21.37M"
+
+
+@pytest.mark.parametrize("form", ["python", "request"])
+@pytest.mark.parametrize("text, value", [("26.5%", 26.5), ("0.24%", 0.2412), ("12.5K%", 12_500)])
+def test_percentCardIsSavedAsItsNumberWithItsLabel(monkeypatch, form, text, value):
+    """A card whose label ends in (%) is shown as "26.5%"; exported, it is saved as 26.5 and keeps the label."""
+    service, _, _, _ = _setup(monkeypatch, value)
+
+    service.exportToDashboard(_details(text, PYTHON if form == "python" else None, label="Churn rate (%)"))
+
+    saved = _saved(service)
+    assert saved["data"] == value and type(saved["data"]) is type(value)
+    assert saved["label"] == "Churn rate (%)"
+
+
+@pytest.mark.parametrize("text, label, value", [("26.5%", "Orders", 26.5), ("26.5%", "Churn rate (%)", 26.6)])
+def test_percentTextKeepsTheTextWithoutAPercentLabelOrWhenTheRunShowsSomethingElse(monkeypatch, text, label, value):
+    service, _, _, _ = _setup(monkeypatch, value)
+
+    service.exportToDashboard(_details(text, label=label))
+
+    assert _saved(service)["data"] == text
 
 
 def test_aValueThatRoundsToTenThousandIsExportedAsItsNumber(monkeypatch):

@@ -23,7 +23,7 @@ from utils.logger import logger
 from utils.dashboardLock import DashboardBusyError, dashboardConfigLock, insightsLock
 from utils.mapPointLabels import ensureScatterMapPointLabels
 from api.commons import client
-from nubrix.components.cardText import formatCardValue, isCardText
+from nubrix.components.cardText import formatCardValue, isCardText, isPercentLabel
 from nubrix.components.chartBuilder import emptyChart
 from nubrix.components.chartEngine import renderChartRequest
 from nubrix.components.chartRequest import decodeGeneratedCode
@@ -434,8 +434,8 @@ class DashboardService:
 
         The client exports a card's value with `String(value)`, so the number 48213 and a text value "48213" (a year or
         an id the query returns as text) arrive the same way. A number the backend sent as card text ("21.37M",
-        "4,512"; see `formatCardValue`) arrives as that text, and is saved as the number when the run's number shows as
-        the same text. A re-run returns the query's own type, and the client shows
+        "4,512", or "26.5%" under a label ending in "(%)"; see `withCardText`) arrives as that text, and is saved as the
+        number when the run's number shows as the same text. A re-run returns the query's own type, and the client shows
         a number with thousands separators and text as it is. So a card whose text could be a number is run once, the way
         a filter re-runs it but with no filters, and the number is saved only when the run gives a number equal to the
         text or shown as that same card text. The run uses `cardCheckManager`: the Panel's 35 s, and no wait for a slot. Anything else keeps the text,
@@ -453,8 +453,9 @@ class DashboardService:
         text = details.data
         if details.chartType != "card" or not isinstance(text, str):
             return text
+        percent = isPercentLabel(details.label)
         plainNumber = _NUMBER_TEXT.fullmatch(text) is not None
-        if not plainNumber and not isCardText(text):
+        if not plainNumber and not isCardText(text, percentLabel=percent):
             return text
         widget = {"id": widgetId, "chartType": "card", "generatedCode": details.generatedCode}
         if not details.generatedCode.strip() or not self._isRerunnable(widget):
@@ -471,7 +472,8 @@ class DashboardService:
         # isfinite only on a float: on an int above about 1.8e308 it raises OverflowError.
         if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not isfinite(value)):
             return text
-        if formatCardValue(value) != text and not (plainNumber and float(text) == value):
+        shown = f"{formatCardValue(value)}%" if percent else formatCardValue(value)
+        if shown != text and not (plainNumber and float(text) == value):
             return text
         return value
 

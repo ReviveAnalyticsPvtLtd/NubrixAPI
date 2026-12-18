@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.routers import dashboard, reporting
-from nubrix.components.cardText import formatCardValue
+from nubrix.components.cardText import formatCardValue, isCardText, withCardText
 
 
 @pytest.mark.parametrize("value, text", [
@@ -25,6 +25,23 @@ def test_numbersAreShortenedToAtMostTwoDecimals(value, text):
 def test_anythingButAFiniteNumberIsUnchanged(value):
     result = formatCardValue(value)
     assert result is value or (result != result and value != value)
+
+
+@pytest.mark.parametrize("label, data, shown", [
+    ("Churn rate (%)", 26.5, "26.5%"), ("Scrap Rate (%)", 0.2412, "0.24%"), ("Late orders ( % )", 8, "8%"),
+    ("Share (in %)", -3.25, "-3.25%"), ("Churn rate (%)", "26.5", "26.5"), ("Churn rate (%)", None, None),
+    ("Top 10 Percent Revenue Share", 41.2, "41.2"), ("Revenue (%) by region", 41.2, "41.2"), (None, 41.2, "41.2"),
+])
+def test_aCardWhoseLabelEndsInPercentShowsItsNumberWithAPercentSign(label, data, shown):
+    card = {"chartType": "card", "title": "t", "label": label, "data": data}
+
+    assert withCardText(card) == {**card, "data": shown}
+
+
+@pytest.mark.parametrize("text, percent", [("26.5%", True), ("4,512%", True), ("21.37M", False), ("26.5", False)])
+def test_cardTextWithAPercentSignIsCardText(text, percent):
+    assert isCardText(text) is not percent
+    assert isCardText(text, percentLabel=True) is percent
 
 
 CARD = {"chartType": "card", "title": "Revenue", "label": "Total revenue", "data": 21_371_131.69}

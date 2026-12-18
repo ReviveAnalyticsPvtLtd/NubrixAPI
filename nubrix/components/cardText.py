@@ -1,15 +1,18 @@
 """
-The text a card shows for its number: 21,371,131.69 is "21.37M".
+The text a card shows for its number: 21,371,131.69 is "21.37M", and 26.5 under the label "Churn rate (%)" is "26.5%".
 
 Only what is sent to a screen is shortened. Saved widgets keep the number, because dashboard insights, chart
 comparisons and the export check read it.
 """
 
+import re
 from math import isfinite
 
 _UNITS = ("", "K", "M", "B", "T")
 # Below this a card keeps its digits, so a year such as 2024 never shows as "2.02K".
 _SHORTEN_FROM = 10_000
+# The chart model marks a percent card by ending its label in "(%)"; the label is kept, as the client exports it back.
+_PERCENT_LABEL = re.compile(r"\(\s*(?:in\s+)?%\s*\)\s*$", re.IGNORECASE)
 
 
 def _twoDecimals(number: float) -> str:
@@ -43,8 +46,16 @@ def formatCardValue(value: object) -> object:
     return text if value >= 0 or text == "0" else f"-{text}"
 
 
-def isCardText(text: str) -> bool:
-    """Whether `formatCardValue` gives exactly this text for some number."""
+def isPercentLabel(label: object) -> bool:
+    """Whether a card's label ends in "(%)" or "(in %)", so its number is shown with a percent sign."""
+    return isinstance(label, str) and _PERCENT_LABEL.search(label) is not None
+
+
+def isCardText(text: str, percentLabel: bool = False) -> bool:
+    """Whether `withCardText` gives exactly this text for some number, under a percent label or not."""
+    if percentLabel != text.endswith("%"):
+        return False
+    text = text[:-1] if percentLabel else text
     multiplier = 1000 ** _UNITS.index(text[-1]) if text and text[-1] in _UNITS[1:] else 1
     digits = text[:-1] if multiplier > 1 else text
     try:
@@ -57,7 +68,11 @@ def isCardText(text: str) -> bool:
 def withCardText(chart: object) -> object:
     """A copy of a card chart whose `data` is the text it shows; any other value is returned as it is."""
     if isinstance(chart, dict) and chart.get("chartType") == "card" and "data" in chart:
-        return {**chart, "data": formatCardValue(chart["data"])}
+        value = chart["data"]
+        text = formatCardValue(value)
+        if text is not value and isPercentLabel(chart.get("label")):
+            text = f"{text}%"
+        return {**chart, "data": text}
     return chart
 
 
