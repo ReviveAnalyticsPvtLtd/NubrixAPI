@@ -496,6 +496,10 @@ class DashboardService:
         try:
             widgetId = str(uuid.uuid4())
             data = self._exportedCardData(details, widgetId)
+            layout = details.layout
+            if details.chartType == "card":
+                # Reporting sends a card as 3 by 3, too short to show its number; 4 by 6 is the KPI batch's card size.
+                layout = {**layout, "w": max(layout.get("w", 0), 4), "h": max(layout.get("h", 0), 6)}
             newWidget = {
                 "id": widgetId,
                 "chartType": details.chartType,
@@ -505,7 +509,7 @@ class DashboardService:
                 "yLabels": details.yLabels,
                 "data": data,
                 "map": details.map,
-                "layout": details.layout,
+                "layout": layout,
                 "generatedCode": details.generatedCode
             }
             if details.stacked:
