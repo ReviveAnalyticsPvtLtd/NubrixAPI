@@ -265,18 +265,28 @@ CHART_FAILED_MESSAGE = (
     "Try rephrasing it or naming the columns to use."
 )
 
+# The same outcomes for a chart that failed in a batch. Its only place on screen is a dashboard card, which cuts each
+# line at about 40 characters, so the sentences are shorter. Any other error reads _CARD_NOT_BUILT.
+_CARD_REASONS = {
+    BUSY_MESSAGE: "The system was busy. Please try again.",
+    _UNEXPECTED_MESSAGE: "Something went wrong. Please try again.",
+}
+_CARD_NOT_BUILT = "Couldn't build this from your data."
 
-def _failureCard(query: str, errorText: str) -> dict:
+
+def _failureCard(query: str, error: str) -> dict:
+    """The card saved for a batch chart that failed. It shows the reason, never the error's own text."""
+    reason = _CARD_REASONS.get(error, _CARD_NOT_BUILT)
     return {
         "finalOutput": {
             "chartType": "card",
             "title": f"Chart: {query}",
-            "label": "Status",
+            "label": reason,
             "xLabels": "Status",
             "yLabels": "Value",
             "data": "Error/No data"
         },
-        "generatedCode": f"# Failed to generate code for: {query}\n# Error: {errorText}"
+        "generatedCode": f"# Failed to generate code for: {query}\n# Error: {reason}"
     }
 
 # The client places each Panel scatter point at Number(x): numbers, true/false (1/0) and text holding a number draw;
@@ -832,13 +842,13 @@ class ReportingService:
                 )
             if isinstance(finalOutput, dict) and "error" in finalOutput:
                 # Either engine: a chart that ended in an error is a failure card, not a widget with no chart type.
-                # The saved text is the error's first line with data values redacted, as in the failure log, which
-                # keeps the project's own table names.
-                return _failureCard(query, redactedFirstLine(str(finalOutput["error"]), activeTableNames(metadata)))
+                if mode != "on":  # the SQL engine logs its own chart_failure line
+                    logger.warning(f"Parallel chart failed for project {projectId}: {redactedFirstLine(str(finalOutput['error']), activeTableNames(metadata))}")
+                return _failureCard(query, str(finalOutput["error"]))
             return response
         except Exception as e:
             logger.error(f"Failed to generate parallel chart for query '{query}': {e}")
-            return _failureCard(query, str(e))
+            return _failureCard(query, BUSY_MESSAGE if isBusy(e) else _UNEXPECTED_MESSAGE)
 
     async def _readDashboardConfig(self, projectId: str) -> dict:
         """The project's dashboard config, or an empty one when it has none yet."""
