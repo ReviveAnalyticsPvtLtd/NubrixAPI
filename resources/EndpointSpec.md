@@ -965,14 +965,23 @@ Generate a single chart via the LLM workflow.
 **Response (200):**
 ```json
 {
-  "status": "SUCCESS",
-  "chartData": {
-    "labels": ["Jan", "Feb", "Mar"],
-    "datasets": [{ "label": "Revenue", "data": [10000, 12000, 15000] }]
-  },
-  "generatedCode": "import polars as pl..."
+  "projectId": "effeaef7-...",
+  "inputQuery": "Show total revenue by month for 2025",
+  "generatedCode": "{\"nubrixChart\":1,...}",
+  "finalOutput": {
+    "chartType": "bar",
+    "title": "Total revenue by month",
+    "xLabels": "Month",
+    "yLabels": "Revenue",
+    "data": {
+      "labels": ["Jan", "Feb", "Mar"],
+      "datasets": [{ "label": "Revenue", "data": [10000, 12000, 15000] }]
+    }
+  }
 }
 ```
+
+When no chart could be made, `finalOutput` is `{ "response": "..." }` or `{ "error": "..." }`, and `generatedCode` may be missing.
 
 ---
 

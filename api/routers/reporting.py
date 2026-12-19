@@ -31,6 +31,9 @@ router = APIRouter()
 Router for reporting-related endpoints.
 """
 
+# What the web and desktop apps read. The rest of the workflow's result (project metadata with sample rows, the rephrased question, the raw run output) stays here.
+_CHART_RESPONSE_KEYS = ("projectId", "inputQuery", "generatedCode", "finalOutput")
+
 @router.post("/generateChart")
 async def generateChart(chartDetails: GenerateChartInput, user: UserContext = Depends(requireCredits("reporting_query"))):
     """
@@ -49,8 +52,9 @@ async def generateChart(chartDetails: GenerateChartInput, user: UserContext = De
     await asyncio.to_thread(requireProjectOwner, chartDetails.projectId, user)
     try:
         response = await reportingService.generateChart(chartDetails=chartDetails, userId=user.userId)
-        if isinstance(response, dict) and "finalOutput" in response:
-            response = {**response, "finalOutput": withCardText(response["finalOutput"])}
+        response = {key: response[key] for key in _CHART_RESPONSE_KEYS if key in response}
+        if "finalOutput" in response:
+            response["finalOutput"] = withCardText(response["finalOutput"])
         return ORJSONResponse(status_code = 200, content = response)
     except CustomException as e:
         raiseHttpException(e)
