@@ -677,39 +677,41 @@ def test_parallelErrorBecomesFailureCard(env, engine):
     response = env.parallel(query="how many?")
     assert response == {
         "finalOutput": {
-            "chartType": "card", "title": "Chart: how many?", "label": "Status",
+            "chartType": "card", "title": "Chart: how many?", "label": "Couldn't build this from your data.",
             "xLabels": "Status", "yLabels": "Value", "data": "Error/No data",
         },
-        "generatedCode": "# Failed to generate code for: how many?\n# Error: Conversion Error: Could not convert string '?' to INT32",
+        "generatedCode": "# Failed to generate code for: how many?\n# Error: Couldn't build this from your data.",
     }
 
 
-@pytest.mark.parametrize("engine", ["off", "on"])
-def test_parallelFailureCardKeepsTheProjectsTableNames(env, engine):
-    env.mode(engine)
+def test_parallelPythonFailureIsLoggedRedactedAndKeptOffTheCard(env):
+    env.mode("off")
     error = 'Binder Error: Table "orders" does not have a column named "secret_column"; did you mean "old"?'
-    (env.python if engine == "off" else env.sql).response = {"finalOutput": {"error": error}, "generatedCode": "x"}
+    env.python.response = {"finalOutput": {"error": error}, "generatedCode": "x"}
     metadata = {"orders": {"columns": [{"name": "a"}]}, "old": {"isActive": False, "columns": [{"name": "z"}]}}
     response = rs.ReportingService._generateSingleChartForParallel(metadata, "p1", "q", "u1")
-    assert response["generatedCode"] == (
-        '# Failed to generate code for: q\n# Error: Binder Error: Table "orders" does not have a column named "?"; did you mean "?"?'
-    )
+    assert "orders" not in json.dumps(response) and "Binder" not in json.dumps(response)
+    assert env.logs == [
+        'Parallel chart failed for project p1: Binder Error: Table "orders" does not have a column named "?"; did you mean "?"?'
+    ]
 
 
 @pytest.mark.parametrize("engine", ["off", "on"])
-def test_parallelErrorWithoutDataKeepsItsText(env, engine):
+def test_parallelBusyCardSaysTheSystemWasBusy(env, engine):
     env.mode(engine)
     (env.python if engine == "off" else env.sql).response = {"finalOutput": {"error": BUSY_MESSAGE}}
     response = env.parallel(query="q")
     assert response["finalOutput"]["data"] == "Error/No data"
-    assert response["generatedCode"] == f"# Failed to generate code for: q\n# Error: {BUSY_MESSAGE}"
+    assert response["finalOutput"]["label"] == "The system was busy. Please try again."
+    assert response["generatedCode"] == "# Failed to generate code for: q\n# Error: The system was busy. Please try again."
 
 
-def test_parallelExceptionCardIsUnchanged(env):
+def test_parallelExceptionCardHidesTheException(env):
     env.mode("off")
     env.python.error = RuntimeError("boom")
     response = env.parallel(query="q")
-    assert response["generatedCode"] == "# Failed to generate code for: q\n# Error: boom"
+    assert response["finalOutput"]["label"] == "Something went wrong. Please try again."
+    assert response["generatedCode"] == "# Failed to generate code for: q\n# Error: Something went wrong. Please try again."
     assert response["finalOutput"]["data"] == "Error/No data"
 
 
@@ -745,7 +747,7 @@ def _legacyGenerateChart(service, chartDetails, userId):
 
 
 def _legacyParallel(metadata, projectId, query, userId):
-    """_generateSingleChartForParallel as it was before the switch."""
+    """_generateSingleChartForParallel as it was before the switch, but for the reason on a failed chart's card."""
     from utils.llm import getLangfuseConfig
 
     try:
@@ -760,10 +762,11 @@ def _legacyParallel(metadata, projectId, query, userId):
         _ = response.pop("rephrasedQuery", None)
         _ = response.pop("codeOutput", None)
         return response
-    except Exception as e:
+    except Exception:
+        reason = "Something went wrong. Please try again."
         return {
-            "finalOutput": {"chartType": "card", "title": f"Chart: {query}", "label": "Status", "xLabels": "Status", "yLabels": "Value", "data": "Error/No data"},
-            "generatedCode": f"# Failed to generate code for: {query}\n# Error: {e}",
+            "finalOutput": {"chartType": "card", "title": f"Chart: {query}", "label": reason, "xLabels": "Status", "yLabels": "Value", "data": "Error/No data"},
+            "generatedCode": f"# Failed to generate code for: {query}\n# Error: {reason}",
         }
 
 
