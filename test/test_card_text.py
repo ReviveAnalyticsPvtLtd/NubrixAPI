@@ -96,6 +96,25 @@ def test_generateChartLeavesOtherChartsAndErrorsAlone(reportingClient, monkeypat
         assert response.json() == {"finalOutput": finalOutput}
 
 
+def test_generateChartSendsOnlyWhatTheAppsRead(reportingClient, monkeypatch):
+    sent = {"projectId": "p1", "inputQuery": "q", "generatedCode": "code", "finalOutput": BAR}
+    internal = {
+        "metadata": {"orders": {"columns": [{"name": "a"}], "sample_row": {"a": 1}}},
+        "rephrasedQuery": {"rephrasedOutput": "r", "doubt": None},
+        "codeOutput": "Binder Error: nope",
+        "debugAttempts": 1,
+    }
+
+    async def generateChart(chartDetails, userId=None):
+        return {**sent, **internal}
+
+    monkeypatch.setattr(reporting.reportingService, "generateChart", generateChart)
+
+    response = reportingClient.post("/generateChart", json={"projectId": "p1", "inputQuery": "q"})
+
+    assert response.json() == sent
+
+
 def test_panelCardIsShortText(reportingClient, monkeypatch):
     async def generatePanelChart(panelChartDetails):
         return {**CARD, "data": 99_441, "generatedCode": "code"}
