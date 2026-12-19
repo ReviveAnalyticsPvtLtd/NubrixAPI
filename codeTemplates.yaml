@@ -27,7 +27,9 @@ panelChartWithBlend: |
         if hasFilters:
             for filter_item in filters:
                 for column_path, condition in filter_item.items():
-                    column = column_path.split(".")[-1]
+                    column = column_path.removeprefix(f"{dataSourceName}.")
+                    if column not in result.columns:
+                        column = column_path.split(".")[-1]
                     if column not in result.columns:
                         continue
                     if isinstance(condition, dict):
@@ -156,7 +158,7 @@ panelChartWithBlend: |
         elif chartType == "geoMap":
             geoCodeCol = kwargs.get("geoCodeColumn")
             points = []
-            hasGeoCode = geoCodeCol and geoCodeCol not in ["None", ""]
+            hasGeoCode = bool(geoCodeCol)
 
             geocode_cache = {}
 
@@ -231,12 +233,12 @@ panelChartWithBlend: |
             }
         print(json.dumps(response, indent = 4, default=serializer))
     panelChart(
-        projectId = "$projectId",
-        chartType = "$chartType",
-        xAxis = "$xAxis",
-        yAxis = "$yAxis",
-        aggregationMetric = "$aggregationMetric",
-        dataSourceName = "$dataSourceName",
+        projectId = $projectId,
+        chartType = $chartType,
+        xAxis = $xAxis,
+        yAxis = $yAxis,
+        aggregationMetric = $aggregationMetric,
+        dataSourceName = $dataSourceName,
         tablesUsed = $tablesUsed,
         joinTypes = $joinTypes,
         blendOn = $blendOn,
@@ -244,7 +246,7 @@ panelChartWithBlend: |
         columns = $columns,
         values = $values,
         selectedColumns = $selectedColumns,
-        mapType = "$mapType",
+        mapType = $mapType,
         isFilterApplied = $isFilterApplied,
         filters = $filters,
         geoCodeColumn = $geoCodeColumn
@@ -275,7 +277,9 @@ panelChartWithoutBlend: |
         if hasFilters:
             for filter_item in filters:
                 for column_path, condition in filter_item.items():
-                    column = column_path.split(".")[-1]
+                    column = column_path.removeprefix(f"{dataSourceName}.")
+                    if column not in result.columns:
+                        column = column_path.split(".")[-1]
                     if column not in result.columns:
                         continue
                     if isinstance(condition, dict):
@@ -404,7 +408,7 @@ panelChartWithoutBlend: |
         elif chartType == "geoMap":
             geoCodeCol = kwargs.get("geoCodeColumn")
             points = []
-            hasGeoCode = geoCodeCol and geoCodeCol not in ["None", ""]
+            hasGeoCode = bool(geoCodeCol)
 
             geocode_cache = {}
 
@@ -479,18 +483,18 @@ panelChartWithoutBlend: |
             }
         print(json.dumps(response, indent = 4, default=serializer))
     panelChart(
-        projectId = "$projectId",
-        chartType = "$chartType",
-        xAxis = "$xAxis",
-        yAxis = "$yAxis",
-        aggregationMetric = "$aggregationMetric",
-        dataSourceName = "$dataSourceName",
-        tablesUsed = "$tablesUsed",
+        projectId = $projectId,
+        chartType = $chartType,
+        xAxis = $xAxis,
+        yAxis = $yAxis,
+        aggregationMetric = $aggregationMetric,
+        dataSourceName = $dataSourceName,
+        tablesUsed = $tablesUsed,
         index = $index,
         columns = $columns,
         values = $values,
         selectedColumns = $selectedColumns,
-        mapType = "$mapType",
+        mapType = $mapType,
         isFilterApplied = $isFilterApplied,
         filters = $filters,
         geoCodeColumn = $geoCodeColumn
