@@ -8,9 +8,9 @@ import copy
 import datetime
 import io
 import json
-import string
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import polars as pl
@@ -23,6 +23,7 @@ import yaml
 from test.privateStorageFixtures import SERVICE_KEY, FakePrivateStorage
 from test.test_sandbox_storage_reads import PROJECT
 from api.models import GetData
+from api.services.reportingService import ReportingService
 from utils import codeExecutor
 from utils.runFilters import applyFilters, filterDataset
 
@@ -49,9 +50,11 @@ def salesStorage(monkeypatch):
     fake.close()
 
 
-def loadTemplates():
+def panelCode(templateName, **chart):
+    """The code a Panel widget saves, rendered as the service renders it."""
     with open(TEMPLATES_FILE, encoding="utf-8") as templatesFile:
-        return yaml.safe_load(templatesFile)
+        service = SimpleNamespace(codeTemplates=yaml.safe_load(templatesFile))
+    return ReportingService._savedPanelCode(service, templateName, chart)
 
 
 def runCode(code, filters=None):
@@ -111,12 +114,11 @@ def test_aFilterOnAnotherTableLeavesThisOneAlone(salesStorage):
 
 def test_panelTemplateWidgetIsFilteredThroughRunInput(salesStorage):
     """The saved panel widget loads its table with fetch_data, so the run's filters narrow it."""
-    templates = loadTemplates()
-
-    code = string.Template(templates["panelChartWithoutBlend"]).substitute(
+    code = panelCode(
+        "panelChartWithoutBlend",
         projectId=PROJECT, chartType="bar", xAxis="state", yAxis="amount", aggregationMetric="sum",
         dataSourceName="sales", tablesUsed="sales", index=None, columns=None, values=None,
-        selectedColumns=None, mapType="", isFilterApplied=False, filters=None, geoCodeColumn="None",
+        selectedColumns=None, mapType="", isFilterApplied=False, filters=None, geoCodeColumn=None,
     )
 
     everything = json.loads(runCode(code))
@@ -129,12 +131,12 @@ def test_panelTemplateWidgetIsFilteredThroughRunInput(salesStorage):
 
 def test_panelBlendTemplateWidgetIsFilteredThroughRunInput(salesStorage):
     """The blend template loads every table with fetch_data, so the run's filters narrow each one before the merge."""
-    templates = loadTemplates()
-    code = string.Template(templates["panelChartWithBlend"]).substitute(
+    code = panelCode(
+        "panelChartWithBlend",
         projectId=PROJECT, chartType="bar", xAxis="zone", yAxis="amount", aggregationMetric="sum",
         dataSourceName="blend", tablesUsed=["sales", "regions"], joinTypes=["inner"], blendOn=["state"],
         index=None, columns=None, values=None, selectedColumns=None, mapType="", isFilterApplied=False,
-        filters=None, geoCodeColumn="None",
+        filters=None, geoCodeColumn=None,
     )
 
     everything = json.loads(runCode(code))
@@ -147,10 +149,11 @@ def test_panelBlendTemplateWidgetIsFilteredThroughRunInput(salesStorage):
 
 def panelWithoutBlendCode():
     """The unmodified saved panel template, as the chart builder renders it for a bar chart over `sales`."""
-    return string.Template(loadTemplates()["panelChartWithoutBlend"]).substitute(
+    return panelCode(
+        "panelChartWithoutBlend",
         projectId=PROJECT, chartType="bar", xAxis="state", yAxis="amount", aggregationMetric="sum",
         dataSourceName="sales", tablesUsed="sales", index=None, columns=None, values=None,
-        selectedColumns=None, mapType="", isFilterApplied=False, filters=None, geoCodeColumn="None",
+        selectedColumns=None, mapType="", isFilterApplied=False, filters=None, geoCodeColumn=None,
     )
 
 

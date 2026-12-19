@@ -436,7 +436,10 @@ class ReportingService:
             return lf.group_by(x).agg(getattr(pl.col(y), agg)().alias(y)).sort(x).collect()
 
         single_table = tablesUsed if not isinstance(tablesUsed, list) else None
-        use_lazy = _use_lazy(single_table) and not hasFilters and chartType not in ("pivot", "geoMap")
+        # Polars reads a column named "*" or "^...$" as a pattern, so a chart on one takes the pandas path.
+        chosen = (xAxis, yAxis, *(kwargs.get("selectedColumns") or []))
+        hasPatternName = any(name and (name == "*" or (name.startswith("^") and name.endswith("$"))) for name in chosen)
+        use_lazy = _use_lazy(single_table) and not hasFilters and not hasPatternName and chartType not in ("pivot", "geoMap")
 
         if use_lazy:
             import polars as pl
@@ -519,7 +522,9 @@ class ReportingService:
         if hasFilters:
             for filter_item in filters:
                 for column_path, condition in filter_item.items():
-                    column = column_path.split(".")[-1]
+                    column = column_path.removeprefix(f"{dataSourceName}.")
+                    if column not in result.columns:
+                        column = column_path.split(".")[-1]
                     if column not in result.columns:
                         continue
                     if isinstance(condition, dict):
@@ -648,7 +653,7 @@ class ReportingService:
         elif chartType == "geoMap":
             geoCodeCol = kwargs.get("geoCodeColumn")
             points = []
-            hasGeoCode = geoCodeCol and geoCodeCol not in ["None", ""]
+            hasGeoCode = bool(geoCodeCol)
 
             geocode_cache = {}
 
@@ -1037,6 +1042,11 @@ class ReportingService:
             logger.error(exception)
             raise exception
 
+    def _savedPanelCode(self, templateName: str, chart: dict) -> str:
+        """The code a Panel widget saves and re-runs. Each value goes in as a Python literal, so any text stays text."""
+        template = string.Template(self.codeTemplates.get(templateName))
+        return template.substitute({name: repr(value) for name, value in chart.items()})
+
     async def generatePanelChart(self, panelChartDetails: PanelChartDetails) -> dict:
         """
         Generates a panel chart, optionally using blend configuration if available.
@@ -1046,8 +1056,7 @@ class ReportingService:
         try:
             dataFile = "".join([panelChartDetails.dataSource, ".parquet"])
             if dataFile in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = panelChartDetails.projectId, options = {"search": dataFile})]:
-                response = await asyncio.to_thread(
-                    self._generatePanelChart,
+                chart = dict(
                     projectId=panelChartDetails.projectId,
                     chartType=panelChartDetails.chartType,
                     xAxis=panelChartDetails.xAxis,
@@ -1064,31 +1073,14 @@ class ReportingService:
                     filters=panelChartDetails.filters,
                     geoCodeColumn=panelChartDetails.zipCodeColumn
                 )
-                generatedCodeTemplate = string.Template(self.codeTemplates.get("panelChartWithoutBlend"))
-                generatedCode = generatedCodeTemplate.substitute(
-                    projectId = panelChartDetails.projectId,
-                    chartType = panelChartDetails.chartType,
-                    xAxis = panelChartDetails.xAxis,
-                    yAxis = panelChartDetails.yAxis,
-                    aggregationMetric = panelChartDetails.aggregationMetric,
-                    dataSourceName = panelChartDetails.dataSource,
-                    tablesUsed = panelChartDetails.dataSource,
-                    index=panelChartDetails.index,
-                    columns=panelChartDetails.columns,
-                    values=panelChartDetails.values,
-                    selectedColumns=panelChartDetails.selectedColumns,
-                    mapType=panelChartDetails.mapType,
-                    isFilterApplied=panelChartDetails.isFilterApplied,
-                    filters=panelChartDetails.filters,
-                    geoCodeColumn='"{}"'.format(panelChartDetails.zipCodeColumn) if panelChartDetails.zipCodeColumn else "None"
-                )
+                response = await asyncio.to_thread(self._generatePanelChart, **chart)
+                generatedCode = self._savedPanelCode("panelChartWithoutBlend", chart)
             elif "blendConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = panelChartDetails.projectId, options = {"search": "blendConfig.json"})]:
                 blendConfig = await self._fetchJson(self._projectMetadataUrl(panelChartDetails.projectId, "blendConfig.json"))
                 tablesUsed = blendConfig[panelChartDetails.dataSource].get("tables")
                 joinTypes = blendConfig[panelChartDetails.dataSource].get("joinTypes")
                 blendOn = blendConfig[panelChartDetails.dataSource].get("blendOn")
-                response = await asyncio.to_thread(
-                    self._generatePanelChart,
+                chart = dict(
                     projectId=panelChartDetails.projectId,
                     chartType=panelChartDetails.chartType,
                     xAxis=panelChartDetails.xAxis,
@@ -1107,26 +1099,8 @@ class ReportingService:
                     filters=panelChartDetails.filters,
                     geoCodeColumn=panelChartDetails.zipCodeColumn
                 )
-                generatedCodeTemplate = string.Template(self.codeTemplates.get("panelChartWithBlend"))
-                generatedCode = generatedCodeTemplate.substitute(
-                    projectId = panelChartDetails.projectId,
-                    chartType = panelChartDetails.chartType,
-                    xAxis = panelChartDetails.xAxis,
-                    yAxis = panelChartDetails.yAxis,
-                    aggregationMetric = panelChartDetails.aggregationMetric,
-                    dataSourceName = panelChartDetails.dataSource,
-                    tablesUsed = tablesUsed,
-                    joinTypes = joinTypes,
-                    blendOn = blendOn,
-                    index=panelChartDetails.index,
-                    columns=panelChartDetails.columns,
-                    values=panelChartDetails.values,
-                    selectedColumns=panelChartDetails.selectedColumns,
-                    mapType=panelChartDetails.mapType,
-                    isFilterApplied=panelChartDetails.isFilterApplied,
-                    filters=panelChartDetails.filters,
-                    geoCodeColumn='"{}"'.format(panelChartDetails.zipCodeColumn) if panelChartDetails.zipCodeColumn else "None"
-                )
+                response = await asyncio.to_thread(self._generatePanelChart, **chart)
+                generatedCode = self._savedPanelCode("panelChartWithBlend", chart)
             else:
                 raise CustomException(ValueError("No data source or blend configuration found for this project."), statusCode=400, uiMessage="No data source or blend configuration found.")
             # ORJSONResponse's own options; the serializer writes Decimal and pandas Timestamp values orjson refuses.
