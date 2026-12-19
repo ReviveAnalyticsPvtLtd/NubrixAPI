@@ -387,13 +387,13 @@ def test_panelAndFailureWidgetsAreSkipped(tmp_path, monkeypatch):
         import yaml
 
         templates = yaml.safe_load(handle)
-    import string
+    from api.services.reportingService import ReportingService
 
-    template = string.Template(templates["panelChartWithoutBlend"]).substitute(
+    template = ReportingService._savedPanelCode(SimpleNamespace(codeTemplates=templates), "panelChartWithoutBlend", dict(
         projectId=PROJECT, chartType="bar", xAxis="region", yAxis="revenue", aggregationMetric="sum",
         dataSourceName="orders", tablesUsed="orders", index=None, columns=None, values=None, selectedColumns=None,
-        mapType="None", isFilterApplied=False, filters=None, geoCodeColumn="None",
-    )
+        mapType=None, isFilterApplied=False, filters=None, geoCodeColumn=None,
+    ))
     failedCard = {"chartType": "card", "title": "Chart: q", "label": "Status", "xLabels": "Status", "yLabels": "Value", "data": "Error/No data"}
     widgets = [
         _widget("w-template", SAVED, code=template),
