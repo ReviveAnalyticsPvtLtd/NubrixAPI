@@ -357,7 +357,7 @@ def test_create_request_rolls_back_and_closes_on_database_error():
     assert connection.closed == 1
 
 
-def test_database_erasure_deletes_trial_reduction_ledger_before_subscription():
+def test_database_erasure_deletes_trial_ledger_before_subscription():
     from api.services.userErasureRepository import UserErasureRepository
 
     connection = FakeConnection()
@@ -383,12 +383,8 @@ def test_database_erasure_deletes_trial_reduction_ledger_before_subscription():
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         ("user-1",),
     )
-    assert "admin_free_trial_reductions" in repository.deletedTables
     assert repository.deletedTables.index(
         "admin_trial_adjustments"
-    ) < repository.deletedTables.index("subscriptions")
-    assert repository.deletedTables.index(
-        "admin_free_trial_reductions"
     ) < repository.deletedTables.index("subscriptions")
 
 

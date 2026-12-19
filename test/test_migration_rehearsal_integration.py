@@ -132,6 +132,8 @@ def test_tracked_migration_chain_and_catalog_contracts():
         cursor.execute("""
             SELECT
               to_regclass('public.admin_trial_adjustments') IS NOT NULL,
+              to_regclass('public.admin_free_trial_extensions') IS NULL,
+              to_regclass('public.admin_free_trial_reductions') IS NULL,
               (SELECT relrowsecurity FROM pg_class
                   WHERE oid = 'public.admin_trial_adjustments'::regclass),
               NOT has_table_privilege('anon', 'public.admin_trial_adjustments', 'SELECT'),
@@ -143,7 +145,7 @@ def test_tracked_migration_chain_and_catalog_contracts():
                   'public.reconcile_credit_balance_if_no_admin_refresh(text,bigint,bigint,timestamptz,timestamptz,timestamptz)',
                   'EXECUTE')
         """)
-        assert cursor.fetchone() == (True,) * 6
+        assert cursor.fetchone() == (True,) * 8
 
         cursor.execute("CREATE TABLE public.browser_role_default_probe (id integer)")
         cursor.execute("""
