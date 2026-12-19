@@ -687,18 +687,6 @@ class UserErasureRepository:
                     "user_id",
                     userId,
                 )
-                self._deleteByUser(
-                    cursor,
-                    "admin_free_trial_extensions",
-                    "user_id",
-                    userId,
-                )
-                self._deleteByUser(
-                    cursor,
-                    "admin_free_trial_reductions",
-                    "user_id",
-                    userId,
-                )
                 self._deleteByUser(cursor, "Projects", '"ownerUserId"', userId)
                 self._deleteByUser(cursor, "Workspaces", '"ownerId"', userId)
                 self._deleteByUser(cursor, "credit_balances", "user_id", userId)
@@ -725,8 +713,6 @@ class UserErasureRepository:
             ("billing_events", "user_id"),
             ("WebhookEvents", "user_id"),
             ("admin_trial_adjustments", "user_id"),
-            ("admin_free_trial_extensions", "user_id"),
-            ("admin_free_trial_reductions", "user_id"),
             ('subscription_purchase_drafts', 'user_id'),
             ('payment_slots', 'user_id'),
             ('payment_slot_controls', 'user_id'),
