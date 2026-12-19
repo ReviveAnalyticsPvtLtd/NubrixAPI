@@ -324,7 +324,7 @@ def test_exportedWidgetKeepsEverythingElseItWasSent(monkeypatch):
 
     saved = _saved(service)
     assert saved == {"id": widgetId, "chartType": "card", "title": "Total orders", "label": "Orders", "xLabels": None,
-                     "yLabels": None, "data": 48213, "map": None, "layout": {"x": 0},
+                     "yLabels": None, "data": 48213, "map": None, "layout": {"x": 0, "w": 4, "h": 6},
                      "generatedCode": details.generatedCode}
 
 
@@ -419,3 +419,19 @@ def test_aStackedChartIsSavedStackedAndOthersGetNoKey(monkeypatch, stacked):
     assert saved.get("stacked") is stacked and ("stacked" in saved) is bool(stacked)
     renderer.assert_not_called()
     manager.run.assert_not_called()
+
+
+@pytest.mark.parametrize("chartType, sent, saved", [
+    ("card", {"x": 0, "y": 121, "w": 3, "h": 3}, {"x": 0, "y": 121, "w": 4, "h": 6}),
+    ("card", {"x": 0, "y": 0, "w": 8, "h": 3}, {"x": 0, "y": 0, "w": 8, "h": 6}),
+    ("card", {"x": 0, "y": 0, "w": 5, "h": 9}, {"x": 0, "y": 0, "w": 5, "h": 9}),
+    ("bar", {"x": 0, "y": 0, "w": 3, "h": 3}, {"x": 0, "y": 0, "w": 3, "h": 3}),
+])
+def test_anExportedCardIsTallEnoughToShowItsNumber(monkeypatch, chartType, sent, saved):
+    """Reporting sends every card as 3 by 3, which cuts the number off; a KPI batch card is 4 by 6."""
+    service, _, _, _ = _setup(monkeypatch, 48213)
+    details = _details("48213", chartType=chartType).model_copy(update={"layout": sent})
+
+    service.exportToDashboard(details)
+
+    assert _saved(service)["layout"] == saved
