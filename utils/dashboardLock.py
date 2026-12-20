@@ -1,16 +1,16 @@
 """
 dashboardLock.py
 
-One writer at a time for a project's dashboardConfig.json, one for its KPI list insights.json and one for its page
-insights dashboardInsights.json, across every API process and replica. Also one table write or delete at a time per
-transformation.
+One writer at a time for a project's dashboardConfig.json, one for its KPI list insights.json, one for its page
+insights dashboardInsights.json and one for its blends blendConfig.json, across every API process and replica. Also one
+table write or delete at a time per transformation.
 
 Each write reads the whole file, changes it and uploads it whole, so two overlapping writes lose one.
 A writer holds the file's lock from its read to its upload. Work that takes long (widget re-runs, chart generation,
 KPI generation) stays outside it. A path that holds both takes dashboardConfigLock first, then insightsLock.
 """
 
-__all__ = ["DashboardBusyError", "dashboardConfigLock", "insightsLock", "dashboardInsightsLock", "transformationLock"]
+__all__ = ["DashboardBusyError", "dashboardConfigLock", "insightsLock", "dashboardInsightsLock", "blendConfigLock", "transformationLock"]
 
 import asyncio
 import os
@@ -98,6 +98,13 @@ class dashboardInsightsLock(dashboardConfigLock):
 
     _key = "dashboardInsights"
     _busyMessage = "These insights are being saved. Please try again in a moment."
+
+
+class blendConfigLock(dashboardConfigLock):
+    """The same lock for the project's blends blendConfig.json."""
+
+    _key = "blendConfig"
+    _busyMessage = "The blends are being saved. Please try again in a moment."
 
 
 class transformationLock(dashboardConfigLock):

@@ -10,6 +10,7 @@ __all__ = ["blendService"]
 
 
 from api.commons import updateProjectModifiedAt
+from utils.dashboardLock import blendConfigLock
 from utils.exceptionHandler import CustomException
 from utils.projectStorage import StorageObjectNotFound, readJson
 from utils.logger import logger
@@ -67,7 +68,7 @@ class BlendService:
             blendDetails (CreateDataBlend): Details of the blend to create, including tables, join configuration, and blend name.
 
         Raises:
-            CustomException: For any errors during blend creation.
+            CustomException: 503 when another save holds the project's blends, 500 for any other failure.
         """
         try:
             joinConfig = {
@@ -75,17 +76,20 @@ class BlendService:
                 "blendOn": blendDetails.blendOn,
                 "joinTypes": blendDetails.joinTypes
             }
-            if "blendConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = blendDetails.projectId, options = {"search": "blendConfig.json"})]:
-                blendConfig = readJson(blendDetails.projectId, "blendConfig.json")
-                blendConfig[blendDetails.blendName] = joinConfig
-            else:
-                blendConfig = {blendDetails.blendName: joinConfig}
-            with io.BytesIO() as buffer:
-                buffer.write(json.dumps(blendConfig, indent=4).encode("utf-8"))
-                buffer.seek(0)
-                _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{blendDetails.projectId}/blendConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
+            with blendConfigLock(blendDetails.projectId):
+                if "blendConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = blendDetails.projectId, options = {"search": "blendConfig.json"})]:
+                    blendConfig = readJson(blendDetails.projectId, "blendConfig.json")
+                    blendConfig[blendDetails.blendName] = joinConfig
+                else:
+                    blendConfig = {blendDetails.blendName: joinConfig}
+                with io.BytesIO() as buffer:
+                    buffer.write(json.dumps(blendConfig, indent=4).encode("utf-8"))
+                    buffer.seek(0)
+                    _ = self.client.storage.from_("AnalyticsHub").upload(path = f"{blendDetails.projectId}/blendConfig.json", file = buffer.getvalue(), file_options = {"upsert": "true"})
             updateProjectModifiedAt(blendDetails.projectId)
             return
+        except CustomException:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
@@ -101,21 +105,23 @@ class BlendService:
             details (DeleteDataBlend): The project and the name of the blend to delete.
 
         Raises:
-            CustomException: 404 when the project has no such blend, 500 for any other failure.
+            CustomException: 404 when the project has no such blend, 503 when another save holds the project's
+                blends, 500 for any other failure.
         """
         try:
-            try:
-                blendConfig = readJson(details.projectId, "blendConfig.json")
-            except StorageObjectNotFound:
-                blendConfig = {}
-            if details.blendName not in blendConfig:
-                raise CustomException(
-                    KeyError(f"Blend '{details.blendName}' not found"),
-                    statusCode=404,
-                    uiMessage="Blend not found."
-                )
-            del blendConfig[details.blendName]
-            self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/blendConfig.json", file = json.dumps(blendConfig, indent=4).encode("utf-8"), file_options = {"upsert": "true"})
+            with blendConfigLock(details.projectId):
+                try:
+                    blendConfig = readJson(details.projectId, "blendConfig.json")
+                except StorageObjectNotFound:
+                    blendConfig = {}
+                if details.blendName not in blendConfig:
+                    raise CustomException(
+                        KeyError(f"Blend '{details.blendName}' not found"),
+                        statusCode=404,
+                        uiMessage="Blend not found."
+                    )
+                del blendConfig[details.blendName]
+                self.client.storage.from_("AnalyticsHub").upload(path = f"{details.projectId}/blendConfig.json", file = json.dumps(blendConfig, indent=4).encode("utf-8"), file_options = {"upsert": "true"})
             updateProjectModifiedAt(details.projectId)
         except CustomException:
             raise
@@ -174,10 +180,18 @@ class BlendService:
             dict: Dictionary with lists of numerical, categorical, and datetime columns.
 
         Raises:
-            CustomException: For any errors during extraction.
+            CustomException: 403 for an inactive table, 404 when the project has no such table or blend or a table
+                of the blend is gone, 500 for any other failure.
         """
+        def notFound(tableName: str) -> CustomException:
+            return CustomException(KeyError(tableName), statusCode=404, uiMessage=f"Table '{tableName}' not found.")
+
         try:
-            metadata = readJson(details.projectId, "metadata.json")
+            try:
+                metadata = readJson(details.projectId, "metadata.json")
+            except StorageObjectNotFound:
+                # No table has been loaded yet.
+                metadata = {}
             if details.tableName in metadata.keys():
                 if metadata[details.tableName].get("isActive", True) is False:
                     raise CustomException(
@@ -188,13 +202,16 @@ class BlendService:
                 allFields = metadata[details.tableName]["columns"]
             elif "blendConfig.json" in [x.get("name") for x in self.client.storage.from_("AnalyticsHub").list(path = details.projectId, options = {"search": "blendConfig.json"})]:
                 blendConfig = readJson(details.projectId, "blendConfig.json")
-                allFields = list()
+                if details.tableName not in blendConfig:
+                    raise notFound(details.tableName)
                 tablesUsed = blendConfig[details.tableName].get("tables")
                 blendOn = blendConfig[details.tableName].get("blendOn")
 
                 # Collect column info for each table
                 tableColumns = []
                 for table in tablesUsed:
+                    if table not in metadata:
+                        raise notFound(table)
                     cols = [{"name": col["name"], "type": col.get("type")} for col in metadata[table]["columns"]]
                     tableColumns.append(cols)
 
@@ -230,7 +247,7 @@ class BlendService:
 
                 allFields = resultColumns
             else:
-                pass
+                raise notFound(details.tableName)
             columns = {"numerical": [], "categorical": [], "datetime": []}
             leftOut = set()
             for column in allFields:
@@ -248,6 +265,8 @@ class BlendService:
                 "datetimeColumns": columns["datetime"]
             }
             return response
+        except CustomException:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)

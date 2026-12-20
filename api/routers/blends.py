@@ -39,7 +39,7 @@ async def createDataBlend(blendDetails: CreateDataBlend, user: UserContext = Dep
     """
     await asyncio.to_thread(requireProjectOwner, blendDetails.projectId, user)
     try:
-        blendService.createDataBlend(blendDetails = blendDetails)
+        await asyncio.to_thread(blendService.createDataBlend, blendDetails = blendDetails)
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "message": "Blend created successfully."})
     except CustomException as e:
         raiseHttpException(e)
@@ -58,7 +58,7 @@ async def deleteDataBlend(details: DeleteDataBlend, user: UserContext = Depends(
     """
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
-        blendService.deleteDataBlend(details = details)
+        await asyncio.to_thread(blendService.deleteDataBlend, details = details)
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "message": "Blend deleted successfully."})
     except CustomException as e:
         raiseHttpException(e)
@@ -77,7 +77,7 @@ async def getDataSources(projectId: str, user: UserContext = Depends(requireProd
     """
     await asyncio.to_thread(requireProjectOwner, projectId, user)
     try:
-        dataSources = blendService.getDataSources(projectId = projectId)
+        dataSources = await asyncio.to_thread(blendService.getDataSources, projectId = projectId)
         return ORJSONResponse(status_code = 200, content = dataSources)
     except CustomException as e:
         raiseHttpException(e)
@@ -92,11 +92,11 @@ async def getFieldsFromSources(details: GetFieldsFromSources, user: UserContext 
         user: UserContext injected after session verification.
 
     Returns:
-        ORJSONResponse: List of fields or error message.
+        ORJSONResponse: List of fields, 403 for an inactive table, 404 for an unknown one, or error message.
     """
     await asyncio.to_thread(requireProjectOwner, details.projectId, user)
     try:
-        response = blendService.getFieldsFromSources(details = details)
+        response = await asyncio.to_thread(blendService.getFieldsFromSources, details = details)
         return ORJSONResponse(status_code = 200, content = response)
     except CustomException as e:
         raiseHttpException(e)

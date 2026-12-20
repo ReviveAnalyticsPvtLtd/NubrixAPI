@@ -1172,7 +1172,7 @@ All routes under `/api/latest/blends/`.
 }
 ```
 
-> Returns `403` if the table is inactive.
+> Returns `403` if the table is inactive, and `404` if the project has no table or blend of that name or a table of the blend was deleted.
 
 ---
 

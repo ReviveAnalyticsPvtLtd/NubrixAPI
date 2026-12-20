@@ -17,9 +17,10 @@ import httpx
 import polars as pl
 import pyarrow.parquet as pq
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
-from api.routers import manager
+from api.routers import blends, manager
 from api.services import blendService as blendModule
 from api.services import dashboardService as dashboardModule
 from api.services import dataLoadService as dataLoadModule
@@ -179,6 +180,55 @@ def test_getFieldsFromSourcesReadsABlend(storage, client):
 
     assert "id" in fields["numericalColumns"]
     _assertAuthenticated(storage, "blendConfig.json", "metadata.json")
+
+
+@pytest.fixture
+def fields(storage, client, monkeypatch):
+    """POST /blends/getFieldsFromSources as the website calls it."""
+    app = FastAPI()
+    app.include_router(blends.router)
+    app.dependency_overrides[blends.requireProductAccess] = lambda: object()
+    monkeypatch.setattr(blends, "requireProjectOwner", lambda *_args: None)
+    http = TestClient(app)
+    return lambda tableName: http.post("/getFieldsFromSources", json={"projectId": PROJECT, "tableName": tableName})
+
+
+def _assertTableNotFound(answer, tableName):
+    assert answer.status_code == 404, answer.text
+    assert answer.json()["detail"]["message"] == f"Table '{tableName}' not found."
+
+
+def test_getFieldsFromSourcesBeforeAnyTableIsLoadedIsNotFound(fields):
+    _assertTableNotFound(fields("sales"), "sales")
+
+
+@pytest.mark.parametrize("blendConfig", [None, {"b1": {"tables": ["a"], "blendOn": []}}], ids=["no blends", "other blends"])
+def test_getFieldsFromSourcesForAnUnknownNameIsNotFound(storage, fields, blendConfig):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": []}})
+    if blendConfig is not None:
+        storage.putJson(PROJECT, "blendConfig.json", blendConfig)
+
+    _assertTableNotFound(fields("missing"), "missing")
+
+
+def test_getFieldsFromSourcesForABlendOfADeletedTableNamesThatTable(storage, fields):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": [{"name": "id", "type": "int64"}]}})
+    storage.putJson(PROJECT, "blendConfig.json", {"b1": {"tables": ["a", "deleted"], "blendOn": ["id"]}})
+
+    _assertTableNotFound(fields("b1"), "deleted")
+
+
+def test_getFieldsFromSourcesForAnInactiveTableIsForbidden(storage, fields):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": [], "isActive": False}})
+
+    assert fields("a").status_code == 403
+
+
+def test_getFieldsFromSourcesStillFailsWhenStorageRefusesTheRead(storage, fields, monkeypatch):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": []}})
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+
+    assert fields("a").status_code == 500
 
 
 # --- dashboardService -----------------------------------------------------
