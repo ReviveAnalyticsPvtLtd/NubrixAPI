@@ -247,9 +247,17 @@ def test_readTablePageWorksForNamesThatSigningCannotHandle(storage):
     assert frame.height == 2 and totalRows == 10
 
 
-def test_readTablePageForAMissingTableRaises(storage):
-    with pytest.raises(projectStorage.StorageReadError):
+def test_readTablePageForAMissingTableSaysItIsNotFound(storage):
+    with pytest.raises(projectStorage.StorageObjectNotFound):
         projectStorage.readTablePage(PROJECT, "missing", offset=0, limit=1)
+
+
+def test_readTablePageWithAWrongKeyIsNotCalledMissing(storage, monkeypatch):
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+
+    with pytest.raises(projectStorage.StorageReadError) as failure:
+        projectStorage.readTablePage(PROJECT, "sales", offset=0, limit=1)
+    assert not isinstance(failure.value, projectStorage.StorageObjectNotFound)
 
 
 def test_readTablePagePathIsValidated(storage):

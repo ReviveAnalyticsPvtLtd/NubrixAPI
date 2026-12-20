@@ -162,10 +162,10 @@ class _TableFile(io.RawIOBase):
     def _readSize(self) -> int:
         """Read the size from HEAD. A GET costs far more on a large object, so a range is only the fallback."""
         response = self._client.head(self._url)
-        _requireSuccess(response)
         length = response.headers.get("Content-Length")
-        if length is not None:
+        if response.is_success and length is not None:
             return int(length)
+        # A refused HEAD has no body to say why, so the ranged GET raises the real reason.
         total = self._readRange(0, 1).headers.get("Content-Range", "").rpartition("/")[2]
         if not total.isdigit():
             raise StorageReadError(f"Storage did not report the size of {self._url.rpartition('/')[2]}.")

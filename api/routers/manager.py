@@ -10,6 +10,7 @@ __all__ = ["router"]
 
 
 from utils.exceptionHandler import CustomException, raiseHttpException
+from utils.projectStorage import StorageObjectNotFound
 from utils.storedTables import readStoredTablePage, tableReadException
 import asyncio
 from fastapi import APIRouter, Depends, Form, Request, Query
@@ -578,8 +579,8 @@ async def viewTable(
     A table the API wrote carries a marker, so only its footer and the row
     groups holding the page are fetched. An older, unmarked table is
     downloaded whole and read by a bounded reader child, one run per page.
-    A table over the decoded-size limit is refused with 413 and an
-    unreadable one with 422.
+    A table over the decoded-size limit is refused with 413, an
+    unreadable one with 422 and one that does not exist with 404.
     """
     await asyncio.to_thread(requireProjectOwner, projectId, user)
     try:
@@ -603,6 +604,8 @@ async def viewTable(
         return ORJSONResponse(status_code=200, content={"status": "SUCCESS", **result})
     except CustomException as e:
         raiseHttpException(e)
+    except StorageObjectNotFound as e:
+        raiseHttpException(CustomException(e, statusCode=404, uiMessage=f"Table '{tableName}' not found."))
     except Exception as e:
         exc = tableReadException(e) or CustomException(e, statusCode=500, uiMessage=f"Failed to read table: {e}")
         raiseHttpException(exc)

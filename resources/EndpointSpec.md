@@ -786,7 +786,7 @@ Read a parquet table and return paginated rows. Only the parquet footer and the 
 }
 ```
 
-**Errors:** 401 (no auth), 403 (wrong owner), 500 (read failure)
+**Errors:** 401 (no auth), 403 (wrong owner), 404 (table not found), 500 (read failure)
 
 ---
 
@@ -1148,6 +1148,8 @@ All routes under `/api/latest/blends/`.
 ```
 
 > Only **active** tables are included in `rawTables`.
+>
+> A project with no tables yet answers `200` with all three lists empty.
 
 ---
 
