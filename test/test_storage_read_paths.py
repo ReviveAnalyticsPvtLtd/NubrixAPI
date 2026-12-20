@@ -440,6 +440,53 @@ def test_validateTableNameAvailableStillRejectsATakenName(storage, client):
     _assertAuthenticated(storage, "metadata.json")
 
 
+BASIC_SALES = {
+    "description": "", "shape": [2, 2], "isActive": True, "sample_row": {"amount": 1, "region": "North"},
+    "columns": [{"name": "amount", "type": "int64", "description": ""}, {"name": "region", "type": "large_string", "description": ""}],
+}
+
+
+def _modelAnswers(monkeypatch, answer):
+    """The metadata model answers with this text, or raises it."""
+    invoke = MagicMock(side_effect=answer) if isinstance(answer, Exception) else MagicMock(return_value=answer)
+    generator = MagicMock()
+    generator.getMetadataChain.return_value.invoke = invoke
+    monkeypatch.setattr(managementModule.managementService, "metadataGenerator", generator, raising=False)
+
+
+@pytest.mark.parametrize("answer", [RuntimeError("model is down"), "not json", "{}"], ids=["model down", "unreadable answer", "table left out"])
+def test_aLoadedTableIsListedWithoutDescriptionsWhenTheModelFails(storage, client, monkeypatch, answer):
+    storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1, 2], "region": ["North", "South"]}))
+    storage.putJson(PROJECT, "metadata.json", {"older": {"description": "kept"}})
+    _modelAnswers(monkeypatch, answer)
+
+    added = managementModule.managementService.generateMetadataForTables(PROJECT, ["sales"])
+
+    assert added == {"sales": BASIC_SALES}
+    assert client.uploads["metadata.json"] == {"older": {"description": "kept"}, "sales": BASIC_SALES}
+
+
+def test_aTableTheModelLeftOutDoesNotCostTheOthersTheirDescriptions(storage, client, monkeypatch):
+    for name in ("sales", "costs"):
+        storage.put(PROJECT, f"{name}.parquet", _parquet({"amount": [1, 2], "region": ["North", "South"]}))
+    _modelAnswers(monkeypatch, json.dumps({"costs": {"description": "Costs", "columns": []}}))
+
+    added = managementModule.managementService.generateMetadataForTables(PROJECT, ["sales", "costs"])
+
+    assert added["costs"]["description"] == "Costs"
+    assert added["sales"] == BASIC_SALES
+
+
+def test_aFailedModelNeverReplacesAStoredDescription(storage, client, monkeypatch):
+    storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1]}))
+    storage.putJson(PROJECT, "metadata.json", {"sales": {"description": "written by the user"}})
+    _modelAnswers(monkeypatch, RuntimeError("model is down"))
+
+    managementModule.managementService.generateMetadataForTables(PROJECT, ["sales"])
+
+    assert client.uploads["metadata.json"] == {"sales": {"description": "written by the user"}}
+
+
 def test_generateMetadataForTablesPreservesTheStoredActiveFlag(storage, client, monkeypatch):
     storage.putJson(PROJECT, "metadata.json", {"sales": {"isActive": False}})
     monkeypatch.setattr(managementModule.managementService, "_generateMetadata", lambda **_kw: {"sales": {"isActive": True}})

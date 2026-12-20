@@ -585,12 +585,26 @@ class ManagementService:
             logger.error(exception)
             raise exception
 
+    @staticmethod
+    def _basicMetadata(projectId: str, tableName: str) -> dict:
+        """A table's entry read from its file alone, with empty descriptions the user can fill in."""
+        info = storedTableInfo(projectId, tableName, readTableBytes(projectId, tableName))
+        return {
+            "description": "",
+            "shape": [int(info["rows"]), int(info["cols"])],
+            "columns": [{"name": name, "type": dataType, "description": ""} for name, dataType in info["columns"]],
+            "sample_row": info.get("sampleValues") or {},
+        }
+
     def generateMetadataForTables(self, projectId: str, tableNames: list[str], userId: str | None = None) -> dict:
         """
         Generate metadata ONLY for the specified tables and merge it into the
         existing metadata.json. This is the incremental metadata generation
         path used by the data-loader endpoints — it avoids regenerating
         metadata for tables that already exist.
+
+        The tables are already stored, so one the model fails on or leaves out gets a basic entry without
+        descriptions: every list reads metadata.json, and a table missing from it can't be seen.
 
         Args:
             projectId (str): The project identifier.
@@ -609,15 +623,24 @@ class ManagementService:
             if not tableNames:
                 return {}
             # Generate metadata only for the specified tables
-            newMetadata = self._generateMetadata(
-                projectId=projectId, userId=userId, tableNames=tableNames
-            )
+            try:
+                newMetadata = self._generateMetadata(
+                    projectId=projectId, userId=userId, tableNames=tableNames
+                )
+            except Exception as e:
+                if isBusy(e):
+                    raise
+                newMetadata = {}  # _generateMetadata logged why
             # Load existing metadata.json (if it exists)
             files = self.client.storage.from_("AnalyticsHub").list(projectId, {"search": "metadata.json"})
             filenames = [x.get("name") for x in files]
             existingMetadata = {}
             if "metadata.json" in filenames:
                 existingMetadata = readJson(projectId, "metadata.json")
+            undescribed = [name for name in tableNames if name not in newMetadata and name not in existingMetadata]
+            if undescribed:
+                logger.warning(f"Tables {undescribed} in project {projectId} are listed without descriptions: the model gave none.")
+                newMetadata.update({name: self._basicMetadata(projectId, name) for name in undescribed})
             # Merge: new tables get isActive=True; existing tables being
             # re-generated preserve their previous isActive flag.
             for tableName in newMetadata:

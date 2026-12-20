@@ -539,6 +539,8 @@ All routes under `/api/latest/dataLoader/`. Auth via `verifyToken` unless noted.
 
 CSV, Excel, MySQL, PostgreSQL and MongoDB loads check the table name first. A name already in the project returns `409`. If `metadata.json` cannot be read the load is refused with `503` and can be retried.
 
+A CSV, Excel or PDF load also describes the new tables. If the model fails or leaves a table out, the load still answers `200` and the table is listed with its columns, types and shape, and empty descriptions.
+
 ### 3.1 `POST /api/latest/dataLoader/loadCsvData`
 
 Multipart form upload.
