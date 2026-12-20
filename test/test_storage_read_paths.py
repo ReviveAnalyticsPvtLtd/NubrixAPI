@@ -477,6 +477,47 @@ def test_aTableTheModelLeftOutDoesNotCostTheOthersTheirDescriptions(storage, cli
     assert added["sales"] == BASIC_SALES
 
 
+def test_aSaveThatLandsWhileAnUndescribedTableIsReadIsKept(storage, client, monkeypatch):
+    storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1, 2], "region": ["North", "South"]}))
+    storage.putJson(PROJECT, "metadata.json", {"older": {"isActive": True}})
+    _modelAnswers(monkeypatch, RuntimeError("model is down"))
+    otherSave = {"older": {"isActive": False}, "uploadedMeanwhile": {"description": "Described"}}
+    readTable, reads = managementModule.readTableBytes, []
+
+    def readWhileAnotherRequestSaves(projectId, tableName):
+        reads.append(tableName)
+        if len(reads) == 2:  # the first read is for the model, the second for the basic entry
+            storage.putJson(PROJECT, "metadata.json", otherSave)
+        return readTable(projectId, tableName)
+
+    monkeypatch.setattr(managementModule, "readTableBytes", readWhileAnotherRequestSaves)
+
+    managementModule.managementService.generateMetadataForTables(PROJECT, ["sales"])
+
+    assert reads == ["sales", "sales"]
+    assert client.uploads["metadata.json"] == {**otherSave, "sales": BASIC_SALES}
+
+
+@pytest.mark.parametrize("answer", [json.dumps({"costs": {"description": "Costs", "columns": []}}), RuntimeError("model is down")],
+                         ids=["model left it out", "model down"])
+def test_aTableThatCannotBeReadDoesNotHideTheOthers(storage, client, monkeypatch, answer):
+    storage.put(PROJECT, "costs.parquet", _parquet({"amount": [1]}))
+    _modelAnswers(monkeypatch, answer)
+
+    added = managementModule.managementService.generateMetadataForTables(PROJECT, ["unreadable", "costs"])
+
+    assert list(added) == list(client.uploads["metadata.json"]) == ["costs"]
+
+
+def test_aLoadWithNothingToListFailsAndWritesNothing(storage, client, monkeypatch):
+    _modelAnswers(monkeypatch, RuntimeError("model is down"))
+
+    with pytest.raises(CustomException):
+        managementModule.managementService.generateMetadataForTables(PROJECT, ["unreadable"])
+
+    assert client.uploads == {}
+
+
 def test_aFailedModelNeverReplacesAStoredDescription(storage, client, monkeypatch):
     storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1]}))
     storage.putJson(PROJECT, "metadata.json", {"sales": {"description": "written by the user"}})

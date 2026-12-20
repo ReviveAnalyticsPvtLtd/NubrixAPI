@@ -631,16 +631,27 @@ class ManagementService:
                 if isBusy(e):
                     raise
                 newMetadata = {}  # _generateMetadata logged why
+            # Read the tables before metadata.json: a save landing in between would be overwritten with the older copy.
+            basicMetadata, failure = {}, None
+            for name in tableNames:
+                if name not in newMetadata:
+                    try:
+                        basicMetadata[name] = self._basicMetadata(projectId, name)
+                    except Exception as e:
+                        logger.error(f"Table '{name}' in project {projectId} is stored but stays unlisted, it could not be read: {e}")
+                        failure = e
+            if failure and not newMetadata and not basicMetadata:
+                raise failure
             # Load existing metadata.json (if it exists)
             files = self.client.storage.from_("AnalyticsHub").list(projectId, {"search": "metadata.json"})
             filenames = [x.get("name") for x in files]
             existingMetadata = {}
             if "metadata.json" in filenames:
                 existingMetadata = readJson(projectId, "metadata.json")
-            undescribed = [name for name in tableNames if name not in newMetadata and name not in existingMetadata]
+            undescribed = [name for name in basicMetadata if name not in existingMetadata]
             if undescribed:
                 logger.warning(f"Tables {undescribed} in project {projectId} are listed without descriptions: the model gave none.")
-                newMetadata.update({name: self._basicMetadata(projectId, name) for name in undescribed})
+                newMetadata.update({name: basicMetadata[name] for name in undescribed})
             # Merge: new tables get isActive=True; existing tables being
             # re-generated preserve their previous isActive flag.
             for tableName in newMetadata:
