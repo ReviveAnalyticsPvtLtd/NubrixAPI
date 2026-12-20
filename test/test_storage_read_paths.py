@@ -30,7 +30,7 @@ from api.services import utilityService as utilityModule
 from nubrix.components.insightContextBuilder import InsightContextBuilder
 from nubrix.components import reportGenerator as reportGeneratorModule
 from test.privateStorageFixtures import SERVICE_KEY, FakePrivateStorage, markedParquet
-from utils import initMethods
+from utils import exceptionHandler, initMethods
 from utils.exceptionHandler import CustomException
 
 PROJECT = "11111111-2222-4333-8444-555555555555"
@@ -736,8 +736,21 @@ def test_viewTableErrorCarriesNoCredential(storage, monkeypatch):
 
     detail = json.dumps(caught.value.detail)
     assert caught.value.status_code == 500
-    assert "Failed to read table" in detail
+    assert caught.value.detail["message"] == "Failed to read table."
     assert "wrong-key" not in detail
+
+
+def test_viewTableErrorKeepsTheStoragePathInTheLogOnly(storage, monkeypatch):
+    monkeypatch.setenv("SUPABASE_KEY", "wrong-key")
+    lines = []
+    monkeypatch.setattr(exceptionHandler.logger, "log", lambda _level, message: lines.append(message))
+
+    with pytest.raises(HTTPException) as caught:
+        _viewTable()
+
+    path = f"/AnalyticsHub/{PROJECT}/sales.parquet"
+    assert path not in json.dumps(caught.value.detail)
+    assert path in " ".join(lines)
 
 
 def test_viewTableReadsNoMoreThanItNeeds(storage):
