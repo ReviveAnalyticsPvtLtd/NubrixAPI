@@ -1,4 +1,4 @@
-"""A card's number reaches the screen as short text (21.37M); the saved widget keeps the number."""
+"""What a screen shows for a card's number (21.37M) and a map label's number (852,725); the saved widget keeps its own."""
 
 import copy
 
@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.routers import dashboard, reporting
-from nubrix.components.cardText import formatCardValue, isCardText, withCardText
+from nubrix.components.cardText import formatCardValue, isCardText, withShownText
 
 
 @pytest.mark.parametrize("value, text", [
@@ -35,13 +35,45 @@ def test_anythingButAFiniteNumberIsUnchanged(value):
 def test_aCardWhoseLabelEndsInPercentShowsItsNumberWithAPercentSign(label, data, shown):
     card = {"chartType": "card", "title": "t", "label": label, "data": data}
 
-    assert withCardText(card) == {**card, "data": shown}
+    assert withShownText(card) == {**card, "data": shown}
 
 
 @pytest.mark.parametrize("text, percent", [("26.5%", True), ("4,512%", True), ("21.37M", False), ("26.5", False)])
 def test_cardTextWithAPercentSignIsCardText(text, percent):
     assert isCardText(text) is not percent
     assert isCardText(text, percentLabel=True) is percent
+
+
+def mapOf(label):
+    point = {"id": "1", "lat": 34.04219327303753, "long": -118.2995963003412, "label": label}
+    return {"chartType": "geoMap", "title": "m", "map": {"mapType": "scatterMap", "data": {"points": [point]}}}
+
+
+@pytest.mark.parametrize("label, shown", [
+    ("Los Angeles: 852725.0 revenue", "Los Angeles: 852,725 revenue"), ("SP: 5202955.05", "SP: 5,202,955.05"),
+    ("SP: 5202955.0, 41746.0 orders", "SP: 5,202,955, 41,746 orders"), ("San Ysidro: 20.0% churn", "San Ysidro: 20% churn"),
+    ("Margin: -1500.50", "Margin: -1,500.50"), ("Total $852725.0.", "Total $852,725."),
+])
+def test_aMapLabelShowsItsMeasuredNumbersWithSeparatorsAndNoPointZero(label, shown):
+    assert withShownText(mapOf(label)) == mapOf(shown)
+
+
+@pytest.mark.parametrize("label", [
+    "Zip Code 90201: 105285", "SP: 41746 customers", "34.04219327303753, -118.2995963003412", "Fallbrook: 60.5% churn",
+    "Revenue: 1,093,518.25", "v1.2.3", "2018.05.01", "10.0.0.1", "Costa Mesa: 0004-TLHLJ", "5202955.0e3", "12.0kg", "São Paulo", "",
+])
+def test_aMapLabelKeepsWholeNumbersCoordinatesAndCodes(label):
+    assert withShownText(mapOf(label)) == mapOf(label)
+
+
+@pytest.mark.parametrize("broken", [
+    {}, {"map": None}, {"map": {}}, {"map": {"data": None}}, {"map": {"data": {"points": None}}},
+    {"map": {"data": {"points": [None, "x", {}, {"label": None}, {"label": 5202955.0}]}}},
+])
+def test_aMapWithoutLabelTextIsUnchanged(broken):
+    chart = {"chartType": "geoMap", **broken}
+
+    assert withShownText(chart) == chart
 
 
 CARD = {"chartType": "card", "title": "Revenue", "label": "Total revenue", "data": 21_371_131.69}
@@ -113,6 +145,39 @@ def test_generateChartSendsOnlyWhatTheAppsRead(reportingClient, monkeypatch):
     response = reportingClient.post("/generateChart", json={"projectId": "p1", "inputQuery": "q"})
 
     assert response.json() == sent
+
+
+def test_everyRouteThatSendsAChartShowsMapLabelsAndLeavesTheSavedLabelAlone(reportingClient, dashboardClient, monkeypatch):
+    raw, shown = mapOf("Los Angeles: 852725.0 revenue"), mapOf("Los Angeles: 852,725 revenue")
+    page = {"widgets": [raw]}
+
+    async def chart(**_):
+        return {"finalOutput": raw}
+
+    async def panel(**_):
+        return raw
+
+    async def batch(**_):
+        return page
+
+    monkeypatch.setattr(reporting.reportingService, "generateChart", chart)
+    monkeypatch.setattr(reporting.reportingService, "generatePanelChart", panel)
+    monkeypatch.setattr(reporting.reportingService, "generateChartsInParallel", batch)
+    monkeypatch.setattr(dashboard.dashboardService, "getData", lambda details: page)
+    monkeypatch.setattr(dashboard.dashboardService, "editWidgetPosition", lambda details: page)
+
+    answers = [
+        reportingClient.post("/generateChart", json={"projectId": "p1", "inputQuery": "q"}).json()["finalOutput"],
+        reportingClient.post("/generatePanelChart", json={"projectId": "p1", "chartType": "geoMap", "dataSource": "t"}).json(),
+        reportingClient.post("/generateAndExportChartsInParallel",
+                             json={"projectId": "p1", "inputQueries": ["q"]}).json()["pageData"]["widgets"][0],
+        dashboardClient.post("/getData", json={"projectId": "p1", "page": "pg", "filters": None}).json()["pageData"]["widgets"][0],
+        dashboardClient.put("/editWidgetPosition",
+                            json={"projectId": "p1", "pageId": "pg", "pageName": "n", "widgets": []}).json()["pageData"]["widgets"][0],
+    ]
+
+    assert answers == [shown] * 5
+    assert raw == mapOf("Los Angeles: 852725.0 revenue")
 
 
 def test_panelCardIsShortText(reportingClient, monkeypatch):
