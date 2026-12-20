@@ -1,7 +1,8 @@
 """
 The text a card shows for its number: 21,371,131.69 is "21.37M", and 26.5 under the label "Churn rate (%)" is "26.5%".
+A map label keeps its full number, with separators: "Los Angeles: 852725.0 revenue" is "Los Angeles: 852,725 revenue".
 
-Only what is sent to a screen is shortened. Saved widgets keep the number, because dashboard insights, chart
+Only what is sent to a screen is changed. Saved widgets keep the number, because dashboard insights, chart
 comparisons and the export check read it.
 """
 
@@ -13,6 +14,10 @@ _UNITS = ("", "K", "M", "B", "T")
 _SHORTEN_FROM = 10_000
 # The chart model marks a percent card by ending its label in "(%)"; the label is kept, as the client exports it back.
 _PERCENT_LABEL = re.compile(r"\(\s*(?:in\s+)?%\s*\)\s*$", re.IGNORECASE)
+
+# A number with a decimal part is a measure. A whole number may be a zip code or an id, so it is left as it is, and so
+# is anything joined to more letters, digits, dots or commas (a version, a date, a number that has its separators).
+_LABEL_NUMBER = re.compile(r"(?<![\w.,])(0|[1-9][0-9]{0,14})\.([0-9]+)(?!\w|[.,][0-9])")
 
 
 def _twoDecimals(number: float) -> str:
@@ -52,7 +57,7 @@ def isPercentLabel(label: object) -> bool:
 
 
 def isCardText(text: str, percentLabel: bool = False) -> bool:
-    """Whether `withCardText` gives exactly this text for some number, under a percent label or not."""
+    """Whether `withShownText` gives exactly this text for some number, under a percent label or not."""
     if percentLabel != text.endswith("%"):
         return False
     text = text[:-1] if percentLabel else text
@@ -65,19 +70,36 @@ def isCardText(text: str, percentLabel: bool = False) -> bool:
     return formatCardValue(number) == text
 
 
-def withCardText(chart: object) -> object:
-    """A copy of a card chart whose `data` is the text it shows; any other value is returned as it is."""
+def _labelText(label: object) -> object:
+    if not isinstance(label, str):
+        return label
+    return _LABEL_NUMBER.sub(lambda m: f"{int(m[1]):,}" + (f".{m[2]}" if m[2].strip("0") else ""), label)
+
+
+def _withLabelText(chart: dict) -> dict:
+    data = chart["map"].get("data")
+    points = data.get("points") if isinstance(data, dict) else None
+    if not isinstance(points, list):
+        return chart
+    shown = [{**p, "label": _labelText(p["label"])} if isinstance(p, dict) and "label" in p else p for p in points]
+    return {**chart, "map": {**chart["map"], "data": {**data, "points": shown}}}
+
+
+def withShownText(chart: object) -> object:
+    """A copy of a card or map chart with the text its number or labels show; any other value is returned as it is."""
     if isinstance(chart, dict) and chart.get("chartType") == "card" and "data" in chart:
         value = chart["data"]
         text = formatCardValue(value)
         if text is not value and isPercentLabel(chart.get("label")):
             text = f"{text}%"
         return {**chart, "data": text}
+    if isinstance(chart, dict) and isinstance(chart.get("map"), dict):
+        return _withLabelText(chart)
     return chart
 
 
-def pageWithCardText(page: object) -> object:
-    """A copy of a dashboard page whose cards show their text; the saved page is not changed."""
+def pageWithShownText(page: object) -> object:
+    """A copy of a dashboard page whose cards and maps show their text; the saved page is not changed."""
     if isinstance(page, dict) and isinstance(page.get("widgets"), list):
-        return {**page, "widgets": [withCardText(widget) for widget in page["widgets"]]}
+        return {**page, "widgets": [withShownText(widget) for widget in page["widgets"]]}
     return page
