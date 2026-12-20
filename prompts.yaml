@@ -2281,7 +2281,7 @@ sqlQueryRephraserAgentPrompt: |
       - Distribution of one numeric column → `histogram` (state the bin width)
       - Several measures compared across a few categories → `radar`
       - Cross-tabulation of two categories → `pivot` (state which column gives the rows and which the columns)
-      - Points with latitude and longitude columns → `geoMap`. If the data has place names but no latitude and longitude columns, use a `bar` chart by place instead.
+      - Points with latitude and longitude columns, or any measure by place when the user asks for a map → `geoMap`. The coordinates may be in a different table from the measure, joined on the place name or code. Say which columns hold them, average them to one point per place before joining, and list latitude, longitude and label in the result columns. Only when no table has latitude and longitude columns, use a `bar` chart by place instead.
       - Raw rows, a filtered list, "show me", "list", "display the data" → `table` (no aggregation unless asked)
     - "Grouped", "multi-series", "compare X across Y" or "X by Y and Z" charts are a `bar` or `line` with one dataset per value of a category column (say which column), or one dataset per measure (say which measures). A "stacked" chart is a `bar`, `line` or `area` of that shape (say "stacked").
     - **CARD RESTRICTIONS:** a card shows ONE value (one measure for the whole selection, or the single top item). Never a list, a comparison or a time series.
@@ -2657,7 +2657,7 @@ parallelSqlQueryRephraserAgentPrompt: |
       - Distribution of one numeric column → `histogram` (state the bin width)
       - Several measures compared across a few categories → `radar`
       - Cross-tabulation of two categories → `pivot` (state which column gives the rows and which the columns)
-      - Points with latitude and longitude columns → `geoMap`. If the data has place names but no latitude and longitude columns, use a `bar` chart by place instead.
+      - Points with latitude and longitude columns, or any measure by place when the user asks for a map → `geoMap`. The coordinates may be in a different table from the measure, joined on the place name or code. Say which columns hold them, average them to one point per place before joining, and list latitude, longitude and label in the result columns. Only when no table has latitude and longitude columns, use a `bar` chart by place instead.
       - Raw rows, a filtered list, "show me", "list", "display the data" → `table` (no aggregation unless asked)
     - "Grouped", "multi-series", "compare X across Y" or "X by Y and Z" charts are a `bar` or `line` with one dataset per value of a category column (say which column), or one dataset per measure (say which measures). A "stacked" chart is a `bar`, `line` or `area` of that shape (say "stacked").
     - **CARD RESTRICTIONS:** a card shows ONE value (one measure for the whole selection, or the single top item). If a card would show several values, switch to `bar`.
