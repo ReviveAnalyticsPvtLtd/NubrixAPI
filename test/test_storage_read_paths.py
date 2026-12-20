@@ -17,9 +17,10 @@ import httpx
 import polars as pl
 import pyarrow.parquet as pq
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
-from api.routers import manager
+from api.routers import blends, manager
 from api.services import blendService as blendModule
 from api.services import dashboardService as dashboardModule
 from api.services import dataLoadService as dataLoadModule
@@ -30,7 +31,7 @@ from api.services import utilityService as utilityModule
 from nubrix.components.insightContextBuilder import InsightContextBuilder
 from nubrix.components import reportGenerator as reportGeneratorModule
 from test.privateStorageFixtures import SERVICE_KEY, FakePrivateStorage, markedParquet
-from utils import initMethods
+from utils import exceptionHandler, initMethods
 from utils.exceptionHandler import CustomException
 
 PROJECT = "11111111-2222-4333-8444-555555555555"
@@ -179,6 +180,55 @@ def test_getFieldsFromSourcesReadsABlend(storage, client):
 
     assert "id" in fields["numericalColumns"]
     _assertAuthenticated(storage, "blendConfig.json", "metadata.json")
+
+
+@pytest.fixture
+def fields(storage, client, monkeypatch):
+    """POST /blends/getFieldsFromSources as the website calls it."""
+    app = FastAPI()
+    app.include_router(blends.router)
+    app.dependency_overrides[blends.requireProductAccess] = lambda: object()
+    monkeypatch.setattr(blends, "requireProjectOwner", lambda *_args: None)
+    http = TestClient(app)
+    return lambda tableName: http.post("/getFieldsFromSources", json={"projectId": PROJECT, "tableName": tableName})
+
+
+def _assertTableNotFound(answer, tableName):
+    assert answer.status_code == 404, answer.text
+    assert answer.json()["detail"]["message"] == f"Table '{tableName}' not found."
+
+
+def test_getFieldsFromSourcesBeforeAnyTableIsLoadedIsNotFound(fields):
+    _assertTableNotFound(fields("sales"), "sales")
+
+
+@pytest.mark.parametrize("blendConfig", [None, {"b1": {"tables": ["a"], "blendOn": []}}], ids=["no blends", "other blends"])
+def test_getFieldsFromSourcesForAnUnknownNameIsNotFound(storage, fields, blendConfig):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": []}})
+    if blendConfig is not None:
+        storage.putJson(PROJECT, "blendConfig.json", blendConfig)
+
+    _assertTableNotFound(fields("missing"), "missing")
+
+
+def test_getFieldsFromSourcesForABlendOfADeletedTableNamesThatTable(storage, fields):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": [{"name": "id", "type": "int64"}]}})
+    storage.putJson(PROJECT, "blendConfig.json", {"b1": {"tables": ["a", "deleted"], "blendOn": ["id"]}})
+
+    _assertTableNotFound(fields("b1"), "deleted")
+
+
+def test_getFieldsFromSourcesForAnInactiveTableIsForbidden(storage, fields):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": [], "isActive": False}})
+
+    assert fields("a").status_code == 403
+
+
+def test_getFieldsFromSourcesStillFailsWhenStorageRefusesTheRead(storage, fields, monkeypatch):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"columns": []}})
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+
+    assert fields("a").status_code == 500
 
 
 # --- dashboardService -----------------------------------------------------
@@ -388,6 +438,94 @@ def test_validateTableNameAvailableStillRejectsATakenName(storage, client):
 
     assert caught.value.statusCode == 409
     _assertAuthenticated(storage, "metadata.json")
+
+
+BASIC_SALES = {
+    "description": "", "shape": [2, 2], "isActive": True, "sample_row": {"amount": 1, "region": "North"},
+    "columns": [{"name": "amount", "type": "int64", "description": ""}, {"name": "region", "type": "large_string", "description": ""}],
+}
+
+
+def _modelAnswers(monkeypatch, answer):
+    """The metadata model answers with this text, or raises it."""
+    invoke = MagicMock(side_effect=answer) if isinstance(answer, Exception) else MagicMock(return_value=answer)
+    generator = MagicMock()
+    generator.getMetadataChain.return_value.invoke = invoke
+    monkeypatch.setattr(managementModule.managementService, "metadataGenerator", generator, raising=False)
+
+
+@pytest.mark.parametrize("answer", [RuntimeError("model is down"), "not json", "{}"], ids=["model down", "unreadable answer", "table left out"])
+def test_aLoadedTableIsListedWithoutDescriptionsWhenTheModelFails(storage, client, monkeypatch, answer):
+    storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1, 2], "region": ["North", "South"]}))
+    storage.putJson(PROJECT, "metadata.json", {"older": {"description": "kept"}})
+    _modelAnswers(monkeypatch, answer)
+
+    added = managementModule.managementService.generateMetadataForTables(PROJECT, ["sales"])
+
+    assert added == {"sales": BASIC_SALES}
+    assert client.uploads["metadata.json"] == {"older": {"description": "kept"}, "sales": BASIC_SALES}
+
+
+def test_aTableTheModelLeftOutDoesNotCostTheOthersTheirDescriptions(storage, client, monkeypatch):
+    for name in ("sales", "costs"):
+        storage.put(PROJECT, f"{name}.parquet", _parquet({"amount": [1, 2], "region": ["North", "South"]}))
+    _modelAnswers(monkeypatch, json.dumps({"costs": {"description": "Costs", "columns": []}}))
+
+    added = managementModule.managementService.generateMetadataForTables(PROJECT, ["sales", "costs"])
+
+    assert added["costs"]["description"] == "Costs"
+    assert added["sales"] == BASIC_SALES
+
+
+def test_aSaveThatLandsWhileAnUndescribedTableIsReadIsKept(storage, client, monkeypatch):
+    storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1, 2], "region": ["North", "South"]}))
+    storage.putJson(PROJECT, "metadata.json", {"older": {"isActive": True}})
+    _modelAnswers(monkeypatch, RuntimeError("model is down"))
+    otherSave = {"older": {"isActive": False}, "uploadedMeanwhile": {"description": "Described"}}
+    readTable, reads = managementModule.readTableBytes, []
+
+    def readWhileAnotherRequestSaves(projectId, tableName):
+        reads.append(tableName)
+        if len(reads) == 2:  # the first read is for the model, the second for the basic entry
+            storage.putJson(PROJECT, "metadata.json", otherSave)
+        return readTable(projectId, tableName)
+
+    monkeypatch.setattr(managementModule, "readTableBytes", readWhileAnotherRequestSaves)
+
+    managementModule.managementService.generateMetadataForTables(PROJECT, ["sales"])
+
+    assert reads == ["sales", "sales"]
+    assert client.uploads["metadata.json"] == {**otherSave, "sales": BASIC_SALES}
+
+
+@pytest.mark.parametrize("answer", [json.dumps({"costs": {"description": "Costs", "columns": []}}), RuntimeError("model is down")],
+                         ids=["model left it out", "model down"])
+def test_aTableThatCannotBeReadDoesNotHideTheOthers(storage, client, monkeypatch, answer):
+    storage.put(PROJECT, "costs.parquet", _parquet({"amount": [1]}))
+    _modelAnswers(monkeypatch, answer)
+
+    added = managementModule.managementService.generateMetadataForTables(PROJECT, ["unreadable", "costs"])
+
+    assert list(added) == list(client.uploads["metadata.json"]) == ["costs"]
+
+
+def test_aLoadWithNothingToListFailsAndWritesNothing(storage, client, monkeypatch):
+    _modelAnswers(monkeypatch, RuntimeError("model is down"))
+
+    with pytest.raises(CustomException):
+        managementModule.managementService.generateMetadataForTables(PROJECT, ["unreadable"])
+
+    assert client.uploads == {}
+
+
+def test_aFailedModelNeverReplacesAStoredDescription(storage, client, monkeypatch):
+    storage.put(PROJECT, "sales.parquet", _parquet({"amount": [1]}))
+    storage.putJson(PROJECT, "metadata.json", {"sales": {"description": "written by the user"}})
+    _modelAnswers(monkeypatch, RuntimeError("model is down"))
+
+    managementModule.managementService.generateMetadataForTables(PROJECT, ["sales"])
+
+    assert client.uploads["metadata.json"] == {"sales": {"description": "written by the user"}}
 
 
 def test_generateMetadataForTablesPreservesTheStoredActiveFlag(storage, client, monkeypatch):
@@ -736,8 +874,21 @@ def test_viewTableErrorCarriesNoCredential(storage, monkeypatch):
 
     detail = json.dumps(caught.value.detail)
     assert caught.value.status_code == 500
-    assert "Failed to read table" in detail
+    assert caught.value.detail["message"] == "Failed to read table."
     assert "wrong-key" not in detail
+
+
+def test_viewTableErrorKeepsTheStoragePathInTheLogOnly(storage, monkeypatch):
+    monkeypatch.setenv("SUPABASE_KEY", "wrong-key")
+    lines = []
+    monkeypatch.setattr(exceptionHandler.logger, "log", lambda _level, message: lines.append(message))
+
+    with pytest.raises(HTTPException) as caught:
+        _viewTable()
+
+    path = f"/AnalyticsHub/{PROJECT}/sales.parquet"
+    assert path not in json.dumps(caught.value.detail)
+    assert path in " ".join(lines)
 
 
 def test_viewTableReadsNoMoreThanItNeeds(storage):

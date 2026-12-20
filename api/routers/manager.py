@@ -607,5 +607,5 @@ async def viewTable(
     except StorageObjectNotFound as e:
         raiseHttpException(CustomException(e, statusCode=404, uiMessage=f"Table '{tableName}' not found."))
     except Exception as e:
-        exc = tableReadException(e) or CustomException(e, statusCode=500, uiMessage=f"Failed to read table: {e}")
+        exc = tableReadException(e) or CustomException(e, statusCode=500, uiMessage="Failed to read table.")
         raiseHttpException(exc)
