@@ -156,6 +156,20 @@ def test_getDataSourcesReadsBlendsAndMetadata(storage, client):
     _assertAuthenticated(storage, "blendConfig.json", "metadata.json")
 
 
+def test_getDataSourcesIsEmptyBeforeAnyTableIsLoaded(storage, client):
+    assert blendModule.blendService.getDataSources(PROJECT) == {"blends": [], "rawTables": [], "blendedTables": []}
+
+
+def test_getDataSourcesStillFailsWhenStorageRefusesTheRead(storage, client, monkeypatch):
+    storage.putJson(PROJECT, "metadata.json", {"a": {"isActive": True}})
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+
+    with pytest.raises(CustomException) as failure:
+        blendModule.blendService.getDataSources(PROJECT)
+
+    assert failure.value.statusCode == 500
+
+
 def test_getFieldsFromSourcesReadsABlend(storage, client):
     column = {"name": "id", "type": "int64"}
     storage.putJson(PROJECT, "metadata.json", {"a": {"columns": [column]}, "b": {"columns": [column]}})
@@ -737,11 +751,12 @@ def test_viewTableReadsNoMoreThanItNeeds(storage):
     assert all(r["range"] for r in storage.requests if r["method"] == "GET")
 
 
-def test_viewTableForAMissingTableIsAnError(storage):
+def test_viewTableForAMissingTableIsNotFound(storage):
     with pytest.raises(HTTPException) as caught:
         _viewTable(tableName="missing")
 
-    assert caught.value.status_code == 500
+    assert caught.value.status_code == 404
+    assert caught.value.detail["message"] == "Table 'missing' not found."
 
 
 def test_viewTableRefusesAPathOutOfTheProject(storage):

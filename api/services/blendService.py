@@ -146,7 +146,11 @@ class BlendService:
                 ]
             else:
                 blends, blendedTables = list(), list()
-            metadata = readJson(projectId, "metadata.json")
+            try:
+                metadata = readJson(projectId, "metadata.json")
+            except StorageObjectNotFound:
+                # metadata.json is first written when a table is loaded, so its absence means no tables yet.
+                metadata = {}
             rawTables = [k for k, v in metadata.items() if not k.startswith("_") and v.get("isActive", True) is not False]
             dataSources = {
                 "blends": blends,
