@@ -387,7 +387,7 @@ class TransformationService:
         return {"table_name": prior["table_name"], "table_file": fileState} if fileState else None
 
     def _remove_replaced_table(self, projectId: str, replacedArtifact: dict | None) -> None:
-        """Remove the table this transformation wrote under its name before a rename, once the new one is recorded.
+        """Remove the table this transformation wrote under its name before a rename, once the new one is recorded and registered.
 
         Nothing claims the old name any more, and the name checks refuse it while its file is there, so the file is
         still this transformation's unless storage reports a different one from the recorded `table_file`: then a
@@ -833,7 +833,6 @@ class TransformationService:
                     "message_id": messageId,
                     "table_name": newTransformedTableName,
                 }, parquetBytes)
-                self._remove_replaced_table(projectId, replaced)
 
             artifact["is_approved"] = True
             target_msg["artifact"] = artifact
@@ -854,6 +853,9 @@ class TransformationService:
                     managementService.generateMetadata(projectId=projectId, userId=userId)
             except Exception as e:
                 logger.warning(f"Failed to generate metadata for project {projectId} after apply: {e}")
+            # After the rebuild: removing the old key rewrites metadata.json, and the rebuild registers only tables written after it.
+            with transformationLock(transformationId):
+                self._remove_replaced_table(projectId, replaced)
 
             updateProjectModifiedAt(projectId)
             return {
@@ -907,6 +909,7 @@ class TransformationService:
                     lastApprovedMsg = m
                     break
             
+            replaced = None
             if lastApprovedMsg:
                 # Re-execute the last approved transformation to restore storage state
                 pythonCode = lastApprovedMsg.get("python_code")
@@ -926,7 +929,6 @@ class TransformationService:
                         "message_id": lastApprovedMsg.get("message_id"),
                         "table_name": newTransformedTableName,
                     }, parquetBytes)
-                    self._remove_replaced_table(projectId, replaced)
                 
                 # Keep the approved checkpoint's status intact
                 approvedArtifact = lastApprovedMsg.get("artifact") or {}
@@ -984,6 +986,8 @@ class TransformationService:
                     managementService.generateMetadata(projectId=projectId, userId=userId)
             except Exception as e:
                 logger.warning(f"Failed to generate metadata after rollback: {e}")
+            with transformationLock(transformationId):
+                self._remove_replaced_table(projectId, replaced)
                 
             updateProjectModifiedAt(projectId)
             
