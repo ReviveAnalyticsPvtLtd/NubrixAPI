@@ -237,6 +237,9 @@ class _FakeProject:
         self.afterRowSelect = []
         # What a transformation wrote to each file, so storage can report its MD5 as the eTag.
         self.contents = {}
+        # When each file was last written, as storage's lastModified, which the metadata rebuild compares.
+        self.clock = 0
+        self.writtenAt = {}
         self.beforeTableWrite = None
         self.afterTableWrite = None
         self.duringSandbox = None
@@ -277,12 +280,18 @@ class _FakeProject:
             self.writers[fileName] = "upload"
             self.contents.pop(fileName, None)
             self.versions[fileName] = self.versions.get(fileName, 0) + 1
+            self.touch(fileName)
             return
         self.fail("metadataWrite")
         if (file_options or {}).get("upsert") != "true" and fileName in self.fileNames:
             raise ValueError("The resource already exists")
         self.metadata = json.loads(file)
         self.metadataWrites += 1
+        self.touch(fileName)
+
+    def touch(self, fileName):
+        self.clock += 1
+        self.writtenAt[fileName] = self.clock
 
     def remove(self, paths):
         self.fail("tableRemove")
@@ -540,6 +549,7 @@ class _FakeExecutor:
         self.project.writers[f"{tableName}.parquet"] = "transformation"
         self.project.contents[f"{tableName}.parquet"] = parquetBytes
         self.project.versions[f"{tableName}.parquet"] = self.project.versions.get(f"{tableName}.parquet", 0) + 1
+        self.project.touch(f"{tableName}.parquet")
         hook, self.project.afterTableWrite = self.project.afterTableWrite, None
         if hook:
             hook()
@@ -758,6 +768,35 @@ def test_appliedTransformationCanBeDeletedAndItsNameAppliedAgain(projectStorage)
 
     assert "summary.parquet" in project.fileNames
     assert "summary" in project.metadata
+
+
+def _applyAsStorageDoes(project):
+    """Apply with a metadata rebuild that, like generateMetadata, registers only tables written after metadata.json."""
+    service = _workspaceService(project)
+
+    def registerNewerTables(projectId, userId=None):
+        since = project.writtenAt.get("metadata.json", 0)
+        project.metadata.update({name.removesuffix(".parquet"): {} for name in project.fileNames if name.endswith(".parquet") and project.writtenAt.get(name, 0) > since})
+        project.touch("metadata.json")
+
+    async def run():
+        await service.approveMessage("project_1", "t1", "m1")
+        await service.applyTransformation("project_1", "t1", "m1")
+
+    with mock.patch("api.services.managementService.managementService.generateMetadata", side_effect=registerNewerTables):
+        _runSync(run())
+
+
+def test_renamedTableIsRegisteredByTheMetadataRebuild(projectStorage):
+    project = projectStorage(_FakeProject(metadata={"sales": {}}, tables=("sales",), rows=[_withMessages(_draftRow("before"))]))
+    _applyAsStorageDoes(project)
+    _rename(project, "after")
+
+    _applyAsStorageDoes(project)
+
+    assert sorted(project.metadata) == ["after", "sales"]
+    assert sorted(project.fileNames) == ["after.parquet", "metadata.json", "sales.parquet"]
+    assert "replaces" not in project.rows[0]["latest_approved_artifact"]
 
 
 def _renamedAndApplied(projectStorage, before="before", after="after"):
