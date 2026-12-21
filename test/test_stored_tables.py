@@ -1937,7 +1937,7 @@ def test_previewCachesNormalisedBytes(monkeypatch):
     assert list(cached) == [service._preview_cache_key(PROJECT_ID, "t1", "m1", "summary")]
     assert markerIsValid(_footer(preview), PROJECT_ID, "summary")
 
-    service._claim_table_name = lambda *_args: (True, None)
+    service._claim_table_name = lambda *_args: (True, None, None)
     service._write_claimed_table(PROJECT_ID, "t1", "summary", preview)
     uploaded = bucket.upload.call_args.kwargs["file"]
     assert uploaded == preview

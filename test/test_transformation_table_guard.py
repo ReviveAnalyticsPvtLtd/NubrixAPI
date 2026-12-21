@@ -930,6 +930,62 @@ def test_renamingAgainBeforeTheApplyStillRemovesTheFirstTable(projectStorage):
     assert "before" not in project.metadata
 
 
+def _failNextWrite(project):
+    def failWrite():
+        raise ConnectionError("storage unavailable")
+
+    project.duringTableWrite = failWrite
+
+
+def test_uploadUnderAPendingOldNameIsKept(projectStorage):
+    # An artifact from before files were recorded: the claim records the old file, so a later upload never matches it.
+    project = projectStorage(_FakeProject(metadata={"before": {}}, tables=("before",), rows=[_withMessages(_appliedRow(name="before"))]))
+    _rename(project, "after")
+    _approve(project)
+    _failNextWrite(project)
+    with pytest.raises(CustomException):
+        _apply(project)
+    _deleteTable(project, "before")
+    project.upload(path="project_1/before.parquet", file=b"upload")
+    project.metadata["before"] = {}
+
+    _approveAndApply(project)
+
+    assert "before.parquet" in project.fileNames
+    assert "before" in project.metadata
+    assert "after.parquet" in project.fileNames
+
+
+def test_rollbackToACleanSlateAfterAFailedRenameApplyRemovesBothTables(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+    project.failures["rowUpdate"] = [None, ConnectionError("database unavailable")]
+    with pytest.raises(CustomException):
+        _apply(project)
+    project.failures.clear()
+
+    _rollback(project, "m0")
+
+    assert sorted(project.fileNames) == ["metadata.json", "sales.parquet"]
+    assert sorted(project.metadata) == ["sales"]
+
+
+def test_renamingBackToAPendingOldNameKeepsTheNewTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+    _failNextWrite(project)
+    with pytest.raises(CustomException):
+        _apply(project)
+    _deleteTable(project, "before")
+    _rename(project, "before")
+
+    _approveAndApply(project)
+
+    assert "before.parquet" in project.fileNames
+    assert project.removed == ["project_1/before.parquet"]
+    assert "replaces" not in project.rows[0]["latest_approved_artifact"]
+
+
 def test_oldTableWrittenSinceItWasRecordedIsKept(projectStorage):
     project = _renamedAndApplied(projectStorage)
     project.versions["before.parquet"] = project.versions.get("before.parquet", 0) + 1
