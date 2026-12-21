@@ -853,6 +853,83 @@ def test_failedRecordKeepsTheOldTable(projectStorage):
     assert project.removed == []
 
 
+def test_applyAgainAfterAFailedWriteStillRemovesTheOldTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+
+    def failWrite():
+        raise ConnectionError("storage unavailable")
+
+    project.duringTableWrite = failWrite
+    with pytest.raises(CustomException):
+        _apply(project)
+    _approveAndApply(project)
+
+    assert sorted(project.fileNames) == ["after.parquet", "metadata.json", "sales.parquet"]
+    assert "before" not in project.metadata
+    assert "replaces" not in project.rows[0]["latest_approved_artifact"]
+
+
+def test_applyAgainAfterAFailedRecordStillRemovesTheOldTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+    project.failures["rowUpdate"] = [None, ConnectionError("database unavailable")]
+    with pytest.raises(CustomException):
+        _apply(project)
+
+    _approveAndApply(project)
+
+    assert sorted(project.fileNames) == ["after.parquet", "metadata.json", "sales.parquet"]
+    assert "before" not in project.metadata
+
+
+def test_oldNameOfAFailedRenameApplySaysATransformationHasIt(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+    project.failures["rowUpdate"] = [None, ConnectionError("database unavailable")]
+    with pytest.raises(CustomException):
+        _apply(project)
+    project.rows.append(_draftRow("other", transformationId="t2"))
+
+    with pytest.raises(CustomException) as caught:
+        _rename(project, "before", transformationId="t2")
+
+    assert caught.value.uiMessage.startswith("A transformation named 'before' already exists")
+    listed = next(row for row in _runSync(_projectService(project).listTransformations("project_1")) if row["transformation_id"] == "t1")
+    assert "replaces" not in listed["latest_approved_artifact"]
+
+
+def test_deletingATransformationAfterAFailedRenameApplyRemovesBothTables(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+    project.failures["rowUpdate"] = [None, ConnectionError("database unavailable")]
+    with pytest.raises(CustomException):
+        _apply(project)
+    project.failures.clear()
+
+    _delete(project)
+
+    assert sorted(project.fileNames) == ["metadata.json", "sales.parquet"]
+    assert sorted(project.metadata) == ["sales"]
+
+
+def test_renamingAgainBeforeTheApplyStillRemovesTheFirstTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+
+    def failWrite():
+        raise ConnectionError("storage unavailable")
+
+    project.duringTableWrite = failWrite
+    with pytest.raises(CustomException):
+        _apply(project)
+    _rename(project, "third")
+    _approveAndApply(project)
+
+    assert sorted(project.fileNames) == ["metadata.json", "sales.parquet", "third.parquet"]
+    assert "before" not in project.metadata
+
+
 def test_oldTableWrittenSinceItWasRecordedIsKept(projectStorage):
     project = _renamedAndApplied(projectStorage)
     project.versions["before.parquet"] = project.versions.get("before.parquet", 0) + 1

@@ -180,6 +180,8 @@ class TransformationService:
             latest = t.get("latest_approved_artifact")
             if isinstance(latest, dict) and latest.get("table_name"):
                 otherTransformationTables.add(self._sanitizeTableName(latest.get("table_name")))
+            if isinstance(latest, dict) and isinstance(latest.get("replaces"), dict):
+                otherTransformationTables.add(self._sanitizeTableName(latest["replaces"]["table_name"]))
 
         if sanitizedTarget in otherTransformationTables:
             raise CustomException(
@@ -306,11 +308,13 @@ class TransformationService:
         ownedBefore = priorTable == tableName
         self._validate_transformation_table_name(projectId=projectId, targetTableName=tableName, currentTransformationId=transformationId)
 
+        replaced = self._replaced_table(priorArtifact, tableName)
         claimed = stillClaimed = False
         try:
             claim = self.supabase.table("transformations").update({
                 "latest_approved_artifact": {
-                    **{key: value for key, value in (priorArtifact or {}).items() if ownedBefore or key != "table_file"},
+                    **{key: value for key, value in (priorArtifact or {}).items() if ownedBefore or key not in ("table_file", "replaces")},
+                    **({"replaces": replaced} if replaced else {}),
                     "table_name": tableName,
                 },
             }).eq("transformation_id", transformationId)
@@ -352,7 +356,7 @@ class TransformationService:
         """Claim the name, then write the table. Only a row that already owned the name may replace a file,
         so an upload that lands between the last check and a first write is kept, and this answers 409.
 
-        Returns the artifact of the table a rename leaves behind, for `_remove_replaced_table` once this one is recorded.
+        Returns the table a rename leaves behind, for `_remove_replaced_table` once this one is recorded.
         """
         ownedBefore, priorArtifact = self._claim_table_name(projectId, transformationId, tableName)
         try:
@@ -361,7 +365,19 @@ class TransformationService:
             if e.statusCode == 409:
                 self._restore_artifact(transformationId, tableName, priorArtifact)
             raise
-        return None if ownedBefore or not (priorArtifact or {}).get("table_name") else priorArtifact
+        return self._replaced_table(priorArtifact, tableName)
+
+    @staticmethod
+    def _replaced_table(priorArtifact: dict | None, tableName: str) -> dict | None:
+        """The table this row wrote under its name before a rename, still to remove once tableName is written.
+
+        The claim keeps it as `replaces` until the next record, so a retry after a failed write or record still removes
+        it. A rename again before that keeps the first one: the name in between may never have been written.
+        """
+        prior = priorArtifact or {}
+        if prior.get("table_name") in (None, tableName):
+            return prior.get("replaces")
+        return prior.get("replaces") or {"table_name": prior["table_name"], "table_file": prior.get("table_file")}
 
     def _remove_replaced_table(self, projectId: str, replacedArtifact: dict | None) -> None:
         """Remove the table this transformation wrote under its name before a rename, once the new one is recorded.
@@ -552,12 +568,12 @@ class TransformationService:
                 .order("created_at", desc=True)
                 .execute()
             )
-            # table_file is the server's record of storage's file, for name ownership; the browser has no use for it.
+            # table_file and replaces are the server's records of storage's files, for name ownership; the browser has no use for them.
             listed = []
             for row in response.data or []:
                 artifact = row.get("latest_approved_artifact")
-                if isinstance(artifact, dict) and "table_file" in artifact:
-                    row = {**row, "latest_approved_artifact": {key: value for key, value in artifact.items() if key != "table_file"}}
+                if isinstance(artifact, dict) and ("table_file" in artifact or "replaces" in artifact):
+                    row = {**row, "latest_approved_artifact": {key: value for key, value in artifact.items() if key not in ("table_file", "replaces")}}
                 listed.append(row)
             return listed
         except Exception as e:
@@ -1040,6 +1056,7 @@ class TransformationService:
                 try:
                     if appliedTable:
                         self._remove_table_if_unchanged(projectId, transformationId, latest_approved)
+                        self._remove_replaced_table(projectId, latest_approved.get("replaces"))
                     # With no artifact the row owns no file: one under its name is an upload, so leave its key.
                     elif not self._table_file_exists(projectId, tableName):
                         self._remove_table_from_metadata(projectId, tableName)
