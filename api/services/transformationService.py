@@ -348,9 +348,11 @@ class TransformationService:
             )
         return ownedBefore, priorArtifact
 
-    def _write_claimed_table(self, projectId: str, transformationId: str, tableName: str, parquetBytes: bytes) -> None:
+    def _write_claimed_table(self, projectId: str, transformationId: str, tableName: str, parquetBytes: bytes) -> dict | None:
         """Claim the name, then write the table. Only a row that already owned the name may replace a file,
         so an upload that lands between the last check and a first write is kept, and this answers 409.
+
+        Returns the artifact of the table a rename leaves behind, for `_remove_replaced_table` once this one is recorded.
         """
         ownedBefore, priorArtifact = self._claim_table_name(projectId, transformationId, tableName)
         try:
@@ -359,6 +361,31 @@ class TransformationService:
             if e.statusCode == 409:
                 self._restore_artifact(transformationId, tableName, priorArtifact)
             raise
+        return None if ownedBefore or not (priorArtifact or {}).get("table_name") else priorArtifact
+
+    def _remove_replaced_table(self, projectId: str, replacedArtifact: dict | None) -> None:
+        """Remove the table this transformation wrote under its name before a rename, once the new one is recorded.
+
+        Nothing claims the old name any more, and the name checks refuse it while its file is there, so the file is
+        still this transformation's unless storage reports a different one from the recorded `table_file`: then a
+        load wrote it after the table was deleted, and it stays. With no record it is removed, as
+        `_remove_table_if_unchanged` does. The file goes first, then its key, then the caches. A failure only leaves
+        the old table behind, as before this was removed, so the apply still succeeds.
+        """
+        if not replacedArtifact:
+            return
+        tableName = replacedArtifact["table_name"]
+        recorded = replacedArtifact.get("table_file")
+        try:
+            current = tableFileState(self.supabase, projectId, tableName)
+            if current is not None and recorded is not None and current != recorded:
+                return
+            if current is not None:
+                self.supabase.storage.from_("AnalyticsHub").remove([f"{projectId}/{tableName}.parquet"])
+            self._remove_table_from_metadata(projectId, tableName)
+            forget_table(projectId, tableName)
+        except Exception as e:
+            logger.error(f"Could not remove '{tableName}', left behind by a rename in project {projectId}: {e}")
 
     def _restore_artifact(self, transformationId: str, tableName: str, priorArtifact: dict | None) -> None:
         """Undo a claim this row made, unless something has replaced it since."""
@@ -778,12 +805,13 @@ class TransformationService:
 
             # Checked here, not at approve: an upload can take the name while the code runs.
             with transformationLock(transformationId):
-                self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
+                replaced = self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
                 self._record_applied_artifact(projectId, transformationId, {
                     "mermaid_code": artifact.get("code"),
                     "message_id": messageId,
                     "table_name": newTransformedTableName,
                 }, parquetBytes)
+                self._remove_replaced_table(projectId, replaced)
 
             artifact["is_approved"] = True
             target_msg["artifact"] = artifact
@@ -868,7 +896,7 @@ class TransformationService:
                 )
                 # The table may have been deleted and its name taken since that checkpoint was applied.
                 with transformationLock(transformationId):
-                    self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
+                    replaced = self._write_claimed_table(projectId, transformationId, newTransformedTableName, parquetBytes)
 
                     # Update latest approved artifact to point to this checkpoint
                     self._record_applied_artifact(projectId, transformationId, {
@@ -876,6 +904,7 @@ class TransformationService:
                         "message_id": lastApprovedMsg.get("message_id"),
                         "table_name": newTransformedTableName,
                     }, parquetBytes)
+                    self._remove_replaced_table(projectId, replaced)
                 
                 # Keep the approved checkpoint's status intact
                 approvedArtifact = lastApprovedMsg.get("artifact") or {}

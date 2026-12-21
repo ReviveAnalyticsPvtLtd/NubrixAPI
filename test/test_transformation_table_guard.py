@@ -420,7 +420,7 @@ def test_nameIsRefusedWhenTheTableFileCheckFails(projectStorage):
 
 
 def test_oldNameOfARenamedTransformationStaysRefusedWhileItsTableExists(projectStorage):
-    # Applying under a new name leaves the old table in place, so it is still data to protect.
+    # A table an older build left behind after a rename is still data to protect.
     project = projectStorage(_FakeProject(
         metadata={"before": {}, "after": {}},
         tables=("before", "after"),
@@ -760,20 +760,149 @@ def test_appliedTransformationCanBeDeletedAndItsNameAppliedAgain(projectStorage)
     assert "summary" in project.metadata
 
 
-def test_renamedTransformationKeepsItsOldNameUntilItsOldTableIsDeleted(projectStorage):
-    project = projectStorage(_FakeProject(metadata={}, rows=[_withMessages(_draftRow("before"))]))
+def _renamedAndApplied(projectStorage, before="before", after="after"):
+    project = projectStorage(_FakeProject(metadata={"sales": {}}, tables=("sales",), rows=[_withMessages(_draftRow(before))]))
     _approveAndApply(project)
-    _rename(project, "after")
-    _approveAndApply(project)
-    assert project.rows[0]["latest_approved_artifact"]["table_name"] == "after"
+    _rename(project, after)
+    return project
 
+
+def test_renamedTransformationKeepsItsOldTableUntilItIsAppliedAgain(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+
+    assert "before.parquet" in project.fileNames
     with pytest.raises(CustomException) as caught:
         _create(project, "before")
     assert caught.value.statusCode == 409
+    assert "transformation" in caught.value.uiMessage
 
-    _deleteTable(project, "before")
 
+def test_applyingARenamedTransformationRemovesItsOldTableWithItsKeyAndCaches(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+
+    _approveAndApply(project)
+
+    assert project.rows[0]["latest_approved_artifact"]["table_name"] == "after"
+    assert sorted(project.fileNames) == ["after.parquet", "metadata.json", "sales.parquet"]
+    assert sorted(project.metadata) == ["after", "sales"]
+    assert "before" in project.forgotten
     assert _create(project, "before")["transformation_name"] == "before"
+
+
+def test_otherTransformationCanTakeTheOldNameOnceTheRenamedOneIsApplied(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approveAndApply(project)
+    project.rows.append(_draftRow("other", transformationId="t2"))
+
+    _rename(project, "before", transformationId="t2")
+
+    assert project.rows[1]["transformation_name"] == "before"
+
+
+def test_renameToAnotherTransformationsNameSaysATransformationHasIt(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approveAndApply(project)
+    project.rows.append(_draftRow("other", transformationId="t2"))
+
+    with pytest.raises(CustomException) as caught:
+        _rename(project, "after", transformationId="t2")
+
+    assert caught.value.statusCode == 409
+    assert caught.value.uiMessage.startswith("A transformation named 'after' already exists")
+    assert project.rows[1]["transformation_name"] == "other"
+
+
+def test_renameToABaseTableIsRefusedAsABaseTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+
+    with pytest.raises(CustomException) as caught:
+        _rename(project, "sales")
+
+    assert caught.value.statusCode == 409
+    assert "base dataset" in caught.value.uiMessage
+    assert project.rows[0]["transformation_name"] == "after"
+
+
+def test_failedWriteUnderTheNewNameKeepsTheOldTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+
+    def failWrite():
+        raise ConnectionError("storage unavailable")
+
+    project.duringTableWrite = failWrite
+    with pytest.raises(CustomException):
+        _apply(project)
+
+    assert "before.parquet" in project.fileNames
+    assert "before" in project.metadata
+    assert project.removed == []
+
+
+def test_failedRecordKeepsTheOldTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    _approve(project)
+    # The claim is the first row update, the record the second.
+    project.failures["rowUpdate"] = [None, ConnectionError("database unavailable")]
+
+    with pytest.raises(CustomException):
+        _apply(project)
+
+    assert "before.parquet" in project.fileNames
+    assert "before" in project.metadata
+    assert project.removed == []
+
+
+def test_oldTableWrittenSinceItWasRecordedIsKept(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    project.versions["before.parquet"] = project.versions.get("before.parquet", 0) + 1
+
+    _approveAndApply(project)
+
+    assert "before.parquet" in project.fileNames
+    assert "before" in project.metadata
+    assert "after.parquet" in project.fileNames
+
+
+def test_failedOldTableRemoveStillAppliesTheNewTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+    project.failures["tableRemove"] = ConnectionError("storage unavailable")
+
+    _approveAndApply(project)
+
+    assert project.rows[0]["latest_approved_artifact"]["table_name"] == "after"
+    assert "after.parquet" in project.fileNames
+    assert "before.parquet" in project.fileNames
+
+
+def test_renameToADifferentCaseRemovesOnlyTheOldCasing(projectStorage):
+    project = _renamedAndApplied(projectStorage, before="summary", after="Summary")
+
+    _approveAndApply(project)
+
+    assert sorted(project.fileNames) == ["Summary.parquet", "metadata.json", "sales.parquet"]
+    assert sorted(project.metadata) == ["Summary", "sales"]
+    assert project.removed == ["project_1/summary.parquet"]
+
+
+def test_renameToTheSameTableNameRemovesNothing(projectStorage):
+    project = _renamedAndApplied(projectStorage, before="summary", after="summary ")
+
+    _approveAndApply(project)
+
+    assert "summary.parquet" in project.fileNames
+    assert project.removed == []
+
+
+def test_rollbackToACheckpointAfterARenameRemovesTheOldTable(projectStorage):
+    project = _renamedAndApplied(projectStorage)
+
+    _rollbackToAfterTheApply(project)
+
+    assert project.rows[0]["latest_approved_artifact"]["table_name"] == "after"
+    assert "after.parquet" in project.fileNames
+    assert "before.parquet" not in project.fileNames
+    assert "before" not in project.metadata
 
 
 def test_rolledBackTransformationCanBeDeletedAndItsNameReused(projectStorage):
