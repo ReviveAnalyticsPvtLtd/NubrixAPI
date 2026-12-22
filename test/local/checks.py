@@ -56,6 +56,7 @@ def integration():
     })
     run_suite("migration-rehearsal", ("test_migration_rehearsal_integration",))
     run_suite("scan-batches", ("test_scan_batch_migration",))
+    run_suite("support-schema", ("test_support_schema_migration",))
     run_suite("postgres", POSTGRES, variables=billing_opt_in)
 
 
