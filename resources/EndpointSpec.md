@@ -2631,6 +2631,16 @@ Card numbers and passwords are replaced with `[removed]` before the text is save
 | `429` | `RATE_LIMITED` | Over 5 forms in an hour or 20 in a day |
 | `503` | `SUPPORT_UNAVAILABLE` | The form could not be saved. Sending it again with the same `submissionId` is safe |
 
+### 16.2 Private routes for the support service
+
+They need the header `X-Support-Key` with the value of the optional setting `SUPPORT_SERVICE_KEY`, and answer over the private network only. Without the setting, with a wrong key or through the public address, they answer the `404` of a route that does not exist.
+
+| Route | Does | Success | Errors |
+|---|---|---|---|
+| `POST /internal/support/customer` | JSON `{"userId"}` or `{"email"}` (any letter case) | `200 {"found": true, "userId", "name", "plan", "status", "credits"}` or `{"found": false}`. `plan`, `status` and `credits` are `null` when they could not be read | `422` · `503` |
+| `POST /internal/support/files` | Multipart `email` and `file` (10 MB): PNG, JPG, WebP, PDF, text, CSV or XLSX without macros, by content | `200 {"path", "type", "size"}` | `422 FILE_REFUSED` · `422 BAD_REQUEST` · `503` |
+| `GET /internal/support/files?path=...` | One file of the `SupportFiles` bucket | `200` the file | `404 FILE_NOT_FOUND` · `503` |
+
 ---
 
 ## Common Error Responses
