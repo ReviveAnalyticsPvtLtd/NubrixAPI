@@ -50,6 +50,7 @@ from nubrix.components.chartFailureLog import logChartFailure, traceIdOf
 from nubrix.components.chartGuards import guardMessage
 from nubrix.components.chartRequest import ChartRequest, encodeGeneratedCode
 from nubrix.components.llmChainFactory import buildLlmChain
+from nubrix.components.mapJoins import onePointPerPlace
 from nubrix.components.periodProbe import PeriodProbe, chartHasNoData, combinedProbeSql, findPeriodProbes, isDataFree
 from nubrix.components.queryRephraser import ParallelQueryRephaser, QueryRephaser
 from nubrix.components.sqlGrounding import groundingText
@@ -248,6 +249,15 @@ def _withPlanSliceType(update: dict, plan: str) -> dict:
     return update
 
 
+def _withOnePointPerPlace(update: dict) -> dict:
+    """The update whose map query cannot repeat the measured rows once per location row (see mapJoins.py)."""
+    request = update.get("chartRequest")
+    if request and request.get("chartType") == "geoMap":
+        request = {**request, "sql": onePointPerPlace(request["sql"])}
+        update.update(chartRequest=request, lastRequest=request)
+    return update
+
+
 def _withCleanLabels(update: dict, state: "State", config: RunnableConfig | None) -> dict:
     """The update with no unsupported currency in the text the model wrote: what is rendered is then what is saved.
 
@@ -367,7 +377,7 @@ class SqlChartWorkflow:
         text = self.generatorChain.invoke(
             {"question": state["inputQuery"], "plan": self._plan(state), "grounding": state["grounding"]}, config
         )
-        update = _withPlanSliceType(self._parse(str(text)), self._plan(state))
+        update = _withOnePointPerPlace(_withPlanSliceType(self._parse(str(text)), self._plan(state)))
         return self._withMessage(_withCleanLabels(update, state, config))
 
     def _repair(self, state: State, config: RunnableConfig):
@@ -394,7 +404,7 @@ class SqlChartWorkflow:
             failure = ChartFailure("model", _UNEXPECTED_MESSAGE)
             failure.__cause__ = error
             return {"chart": None, "failure": {"stage": "model", "message": _UNEXPECTED_MESSAGE, "error": failure, "repairable": False}}
-        update = _withPlanSliceType(self._parse(str(text)), self._plan(state))
+        update = _withOnePointPerPlace(_withPlanSliceType(self._parse(str(text)), self._plan(state)))
         update = self._withMessage(_withCleanLabels(update, state, config))
         update["debugAttempts"] = state.get("debugAttempts", 0) + 1
         if timedOut:

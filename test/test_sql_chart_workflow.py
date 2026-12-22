@@ -134,6 +134,30 @@ def test_eachFailureStageRepairsThenSucceeds(harness, stage):
     assert harness.failureRecords() == []
 
 
+RAW_JOIN = 'SELECT c."a", COUNT(c."id"), AVG(g."lat") AS lat, AVG(g."lng") AS lng FROM "orders" c JOIN "places" g ON g."b" = c."b" GROUP BY 1'
+GROUPED_JOIN = RAW_JOIN.replace('JOIN "places"', 'JOIN (SELECT "b", AVG("lat") AS "lat", AVG("lng") AS "lng" FROM "places" GROUP BY "b")')
+MAP_REQUEST = {"chartType": "geoMap", "title": "Orders by a", "sql": RAW_JOIN, "encoding": {"lat": "lat", "long": "lng"}}
+
+
+@pytest.mark.parametrize("repaired", [False, True])
+def test_mapRunsAndSavesOnePointPerPlace(harness, repaired):
+    """A generated and a repaired map query both join one averaged row per place, and the saved query is the one run."""
+    if repaired:
+        harness.render.side_effect = [ChartFailure("run", "Binder Error: nope"), CHART]
+        harness.repair.invoke.return_value = json.dumps(MAP_REQUEST)
+    else:
+        harness.generator.invoke.return_value = json.dumps(MAP_REQUEST)
+    state = harness.run()
+    assert harness.render.call_args.args[2].sql == GROUPED_JOIN
+    assert decodeGeneratedCode(state["generatedCode"]).sql == GROUPED_JOIN
+
+
+def test_onlyAMapsQueryIsChanged(harness):
+    harness.generator.invoke.return_value = json.dumps({**REQUEST, "sql": RAW_JOIN})
+    harness.run()
+    assert harness.render.call_args.args[2].sql == RAW_JOIN
+
+
 def test_repairStopsAfterTwo(harness):
     harness.render.side_effect = ChartFailure("run", "Binder Error: nope")
     state = harness.run()
