@@ -1215,6 +1215,9 @@ BENCHMARK_PLAN_RULES = {
     "amongIsAFilter": '"Among X", "of X" and "for X" are filters, not groupings: "churn rate among seniors" is one rate over the seniors.',
     "averagePerIsOneAverage": '"Average X per customer" (per order, per unit) is one average over all of them; "X per month" or "X per state" is a grouping.',
     "oneShareIsACard": '"What share of X are Y" is one percentage → `card`; use a pie only when the user asks how the whole splits.',
+    "mapLooksInEveryTable": "or any measure by place when the user asks for a map → `geoMap`. The coordinates may be in a different table from the measure, joined on the place name or code.",
+    "mapPlanCarriesCoordinates": "average them to one point per place before joining, and list latitude, longitude and label in the result columns.",
+    "barOnlyWithoutAnyCoordinates": "Only when no table has latitude and longitude columns, use a `bar` chart by place instead.",
 }
 
 
