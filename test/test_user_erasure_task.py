@@ -20,6 +20,7 @@ class FakeRepository:
         self.failedStep = failedStep
         self.retryScheduled = retryScheduled
         self.calls = []
+        self.supportCalls = []
         self.scrubbed = False
 
     def claimRequest(self, requestId, workerId, leaseSeconds):
@@ -73,6 +74,9 @@ class FakeRepository:
             "workspaceIds": list(workspaceIds),
         }
 
+    def deleteSupportData(self, userId, emailHashes):
+        self.supportCalls.append(("rows", userId, tuple(emailHashes)))
+
     def deleteDatabaseData(self, requestId, userId, projectIds, **kwargs):
         self.calls.append(("database", userId))
 
@@ -99,6 +103,7 @@ class FakeExternalCleanup:
     def __init__(self, failStep=None):
         self.failStep = failStep
         self.calls = []
+        self.supportCalls = []
 
     def _call(self, name, *args):
         self.calls.append((name, *args))
@@ -111,6 +116,10 @@ class FakeExternalCleanup:
     def deleteStorage(self, userId, projectIds):
         self._call("delete_storage", userId, tuple(projectIds))
         return {"objectsDeleted": 3}
+
+    def deleteSupportFiles(self, userId, support):
+        self.supportCalls.append((userId, support))
+        return {"supportObjectsDeleted": 0}
 
     def stopBilling(self, billingCredentials):
         self._call("stop_billing", len(billingCredentials))
