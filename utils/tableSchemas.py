@@ -7,12 +7,18 @@ expiry to that TTL. `invalidate_data_cache` and `forget_table` drop one field (H
 drop ever scans the keyspace. A Redis failure means reading without the cache. A miss reads only the schema
 (`storedTableSchema`): a table's footer, never a whole-table decode in this process. Threads of this process that miss
 the same table at the same time share one such read (`_readSchema`).
+
+The dashboard's column list (`getAllColumns`) keeps its answer the same way in ``<projectId>::columns::v1``, dropped at
+the same places. Each entry also holds the state of the file it was read from (`commons.fileState`), so a changed table
+is never answered from it and it can be kept for much longer.
 """
 
 import threading
 import time
+import zlib
 from collections.abc import Iterable
 
+import orjson
 import pyarrow as pa
 
 from utils.logger import logger
@@ -21,6 +27,11 @@ from utils.storedTables import storedTableSchema
 
 # Separates an entry's write time from its schema bytes.
 _TIME_SEPARATOR = b":"
+
+# How long a project's column list outlives its last use.
+_COLUMNS_TTL_SECONDS = 7 * 24 * 3600
+# A larger entry, compressed, is not cached: Redis is also the job queue.
+_MAX_COLUMNS_ENTRY_BYTES = 8 * 1024 * 1024
 
 
 class _Read:
@@ -182,7 +193,44 @@ def dropSchemas(projectId: str, tableName: str | None = None) -> None:
         client = _client()
         if tableName is not None:
             client.hdel(schemasKey(projectId), tableName)
+            client.hdel(columnsKey(projectId), tableName)
         else:
-            client.delete(schemasKey(projectId))
+            client.delete(schemasKey(projectId), columnsKey(projectId))
     except Exception as exc:
         logger.warning(f"Table schema cache drop failed: {type(exc).__name__}")
+
+
+def columnsKey(projectId: str) -> str:
+    """The Redis hash of a project's column list, one field per table. Raise the version when `_getDataTypes` answers differently."""
+    return f"{projectId}::columns::v1"
+
+
+def cachedColumns(projectId: str, fileStates: dict[str, dict]) -> dict[str, list] | None:
+    """The cached columns of each table whose file is still in the given state. None when Redis can't be used."""
+    if not fileStates:
+        return {}
+    try:
+        client = _client()
+        values = client.hmget(columnsKey(projectId), list(fileStates))
+        entries = {name: orjson.loads(zlib.decompress(value)) for name, value in zip(fileStates, values) if value}
+        client.expire(columnsKey(projectId), _COLUMNS_TTL_SECONDS)
+        return {name: columns for name, (state, columns) in entries.items() if state == fileStates[name]}
+    except Exception as exc:
+        logger.warning(f"Column list cache read failed: {type(exc).__name__}")
+        return None
+
+
+def storeColumns(projectId: str, tableName: str, fileState: dict, columns: list) -> None:
+    """Cache one table's columns with the state its file had before it was read. Never raises."""
+    if not fileState["updated_at"] or not fileState["eTag"]:
+        return
+    try:
+        value = zlib.compress(orjson.dumps([fileState, columns], option=orjson.OPT_SERIALIZE_NUMPY), 1)
+        if len(value) > _MAX_COLUMNS_ENTRY_BYTES:
+            return
+        pipe = _client().pipeline(transaction=True)
+        pipe.hset(columnsKey(projectId), tableName, value)
+        pipe.expire(columnsKey(projectId), _COLUMNS_TTL_SECONDS)
+        pipe.execute()
+    except Exception as exc:
+        logger.warning(f"Column list cache write failed: {type(exc).__name__}")

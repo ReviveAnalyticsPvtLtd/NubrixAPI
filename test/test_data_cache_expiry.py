@@ -75,7 +75,7 @@ def test_forgetTableClearsRedisAndThisWorker():
 
     redisClient.pipeline.assert_called_once_with(transaction=True)
     pipe.delete.assert_called_once_with("project_1::sales", "project_1::metadata.json", "project_1::metadata")
-    pipe.hdel.assert_called_once_with("project_1::schemas", "sales")
+    assert pipe.hdel.call_args_list == [mock.call("project_1::schemas", "sales"), mock.call("project_1::columns::v1", "sales")]
     pipe.execute.assert_called_once_with()
     redisClient.delete.assert_not_called()
     redisClient.hdel.assert_not_called()

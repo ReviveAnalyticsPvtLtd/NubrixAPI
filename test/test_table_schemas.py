@@ -138,7 +138,7 @@ def test_forgetTableAlsoDeletesTheSchemaKey(redisFake, reader):
     tableSchemas.tableSchemas("p1", ["sales", "costs"])
     forget_table("p1", "sales")
     assert _cachedTables(redisFake, "p1") == {"costs"}
-    assert redisFake.calls[-1] == ("pipeline", True, (("delete", "p1::sales", "p1::metadata.json", "p1::metadata"), ("hdel", "p1::schemas", "sales")))
+    assert redisFake.calls[-1] == ("pipeline", True, (("delete", "p1::sales", "p1::metadata.json", "p1::metadata"), ("hdel", "p1::schemas", "sales"), ("hdel", "p1::columns::v1", "sales")))
 
 
 def test_invalidateWholeProjectDropsItsSchemas(redisFake, reader):
@@ -307,10 +307,10 @@ def test_dropsMakeNoScan(redisFake, reader):
     tableSchemas.tableSchemas("p1", ["sales", "costs"])
     redisFake.calls.clear()
     invalidate_data_cache("p1", "sales")
-    assert redisFake.calls == [("hdel", "p1::schemas", "sales")]
+    assert redisFake.calls == [("hdel", "p1::schemas", "sales"), ("hdel", "p1::columns::v1", "sales")]
     redisFake.calls.clear()
     invalidate_data_cache("p1")
-    assert redisFake.calls == [("delete", "p1::schemas")]
+    assert redisFake.calls == [("delete", "p1::schemas", "p1::columns::v1")]
     redisFake.calls.clear()
     forget_table("p1", "costs")
     assert "scan" not in redisFake.callNames()
