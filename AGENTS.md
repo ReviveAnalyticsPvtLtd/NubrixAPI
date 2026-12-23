@@ -106,6 +106,7 @@ NubrixAI Analytics Hub API — FastAPI + Celery + LangChain monolith.
 - `classify_table_size(projectId, table)` → `{rows_estimate, columns, size_class, hint}`. Drives workflow auto-routing.
 - `serializer` — converts Polars types for `json.dumps`.
 - `invalidate_data_cache(projectId, table)` — call after transformations.
+- `dashboardService.getAllColumns` keeps each table's answer in the Redis hash `<projectId>::columns::v1` (`utils/tableSchemas.py`) for 7 days after its last use. An entry is used only while storage reports the same file state (`commons.fileState`). Raise the key's version when `_getDataTypes` answers differently.
 - Every AnalyticsHub read goes through `utils/projectStorage.py` with the service key, in the API and Celery. Sandboxes have no key, so `use_table_source` sends their reads to the parent. Its sync reads raise `StorageReadError` for a bad status or a bad Range answer, because `httpx.HTTPStatusError` can't be unpickled and breaks a `ProcessPoolExecutor`. Transport errors such as `httpx.ConnectError` stay httpx types, which do pickle. The async reads in `reportingService.py` and `transformationService.py` keep `raise_for_status`. Never add a read through a public URL: `test_storage_read_paths.py` fails on `FILE_URL` and on stray `urlopen` calls. Domain KPI profiles in `DomainSpecificKpis` are read the same way, with `readDomainProfile`; a domain without a file logs a warning and its insights run without domain KPIs.
 
 ## Table Viewer Endpoint
