@@ -12,13 +12,14 @@ __all__ = ["dashboardService"]
 from collections import Counter
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from api.commons import updateProjectModifiedAt
+from api.commons import fileState, updateProjectModifiedAt
 from utils.exceptionHandler import CustomException
 from utils.storageListing import listProjectFiles
 from utils.codeExecutor import REPLManager, replManager, _remove_code_fences
 from utils.sandboxSlots import BUSY_CODE, BUSY_MESSAGE, isBusy
 from utils.projectStorage import StorageObjectNotFound, readJson, readTableBytes
 from utils.storedTables import decodeStoredTable, tableReadException
+from utils.tableSchemas import cachedColumns, storeColumns
 from utils.logger import logger
 from utils.dashboardLock import DashboardBusyError, dashboardConfigLock, insightsLock
 from utils.mapPointLabels import ensureScatterMapPointLabels
@@ -812,6 +813,9 @@ class DashboardService:
         """
         Retrieve all columns and their metadata for all tables in a project.
 
+        A table is read only when its file changed since its columns were cached: every read downloads the whole
+        table, and one the API did not write also starts a reader process.
+
         Args:
             projectId (str): The project identifier.
 
@@ -822,12 +826,19 @@ class DashboardService:
             CustomException: For any errors during retrieval.
         """
         try:
-            dataTables = ["".join(os.path.splitext(x.get("name"))[:-1]) for x in listProjectFiles(client, projectId) if x.get("name").endswith(".parquet")]
+            fileStates = {"".join(os.path.splitext(x.get("name"))[:-1]): fileState(x) for x in listProjectFiles(client, projectId) if x.get("name").endswith(".parquet")}
+            cached = cachedColumns(projectId, fileStates)
+
+            def tableColumns(tableName: str) -> list[dict]:
+                if cached and tableName in cached:
+                    return cached[tableName]
+                columns = self._getDataTypes(projectId, tableName)
+                if cached is not None:
+                    storeColumns(projectId, tableName, fileStates[tableName], columns)
+                return columns
+
             with ThreadPoolExecutor(max_workers = 5) as executor:
-                results = executor.map(self._getDataTypes, [projectId] * len(dataTables), dataTables)
-            results = list(results)
-            results = {x: y for x, y in zip(dataTables, results)}
-            return results
+                return dict(zip(fileStates, executor.map(tableColumns, fileStates)))
         except Exception as e:
             exception = tableReadException(e) or CustomException(e)
             logger.error(exception)

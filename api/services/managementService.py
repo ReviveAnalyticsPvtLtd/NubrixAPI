@@ -14,6 +14,7 @@ from nubrix.components.metadataGenerator import MetadataGenerator
 from nubrix.components.llmChainFactory import buildLlmChain
 from nubrix.components.reportGenerator import ReportGenerator
 from api.services.credits.creditTrackingCallback import CreditTrackingCallback
+from utils.initMethods import invalidate_data_cache
 from utils.llmOutputParser import parseModelJsonOutput
 from api.commons import updateProjectModifiedAt
 from utils.exceptionHandler import CustomException
@@ -1010,6 +1011,7 @@ class ManagementService:
             logger.error(f"Import keys of project {projectId} could not be removed ({type(e).__name__}).")
         try:
             _ = self.client.table("Projects").delete().eq("projectId", projectId).execute()
+            invalidate_data_cache(projectId)
             removeProjectFiles(self.client, projectId)
             self._removeProjectScans(projectId)
             return
