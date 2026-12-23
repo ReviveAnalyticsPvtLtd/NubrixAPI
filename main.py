@@ -139,6 +139,22 @@ app.add_middleware(
     compresslevel=5
 )
 
+class PlainIpv4Client:
+    """The server listens on one IPv6 socket for both families, where an IPv4 caller shows up as ::ffff:10.0.0.8.
+    The trusted proxy list and the visit records expect 10.0.0.8."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        client = scope.get("client")
+        if client and client[0].startswith("::ffff:"):
+            scope["client"] = (client[0].removeprefix("::ffff:"), client[1])
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(PlainIpv4Client)
+
 @app.on_event("startup")
 async def stats():
     """Log system stats at startup."""
