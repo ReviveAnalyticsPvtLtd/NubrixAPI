@@ -89,5 +89,19 @@ class SupportRepository:
             return ticketId
         return self._run(work)
 
+    def findUser(self, userId: str | None, email: str | None) -> dict | None:
+        """One account by ID, or by email in any letter case. Two accounts that differ only in case are told apart
+        by the exact address, and are not guessed at without it."""
+        def work(cursor):
+            if userId:
+                cursor.execute('select "userId", email, "fullName" from public."Users" where "userId" = %s', (userId,))
+            else:
+                cursor.execute('select "userId", email, "fullName" from public."Users" where lower(email) = lower(%s)', (email,))
+            found = cursor.fetchall()
+            if len(found) > 1:
+                found = [row for row in found if row[1] == email]
+            return {"userId": found[0][0], "name": found[0][2]} if found else None
+        return self._run(work)
+
 
 supportRepository = SupportRepository()
