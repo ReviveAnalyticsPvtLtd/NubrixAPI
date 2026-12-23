@@ -24,6 +24,7 @@ from api.routers import (
     reporting,
     scanBatch,
     subscriptions,
+    support,
     tracking,
     transformations,
     utils,
@@ -189,5 +190,6 @@ app.include_router(webhooks.router, prefix = "/webhooks", tags = ["Webhooks"])
 app.include_router(billingAdmin.router, prefix = "/billing-admin", tags = ["Billing Admin"])
 app.include_router(transformations.router, prefix = "/transformations", tags = ["Transformations"])
 app.include_router(credits.router, prefix = "/credits", tags = ["Credits"])
+app.include_router(support.router, prefix = "/support", tags = ["Support"])
 app.include_router(tracking.router, prefix = "/track", tags = ["Tracking"])
 app.include_router(admin.router, prefix = "/admin", tags = ["Admin"])

@@ -19,6 +19,7 @@ from api.commons import UserContext, requireActiveSubscription, requireProductAc
 from api.services.scanBatchService import MAX_PAGE_BYTES, PHOTO_TOO_LARGE, UNKNOWN_PROJECT, scanBatchService
 from nubrix.triggers.tasks import scanBatchTask
 from utils.exceptionHandler import CustomException, raiseHttpException
+from utils.requestBody import cappedBody
 
 class _ScanRoute(APIRoute):
     """Answers the owner check's PROJECT_NOT_FOUND with the contract's NOT_FOUND."""
@@ -63,24 +64,6 @@ def _badRequest(message: str):
     raiseHttpException(CustomException(ValueError(message), statusCode=400, uiMessage=message, errorCode="BAD_REQUEST"))
 
 
-_DRAIN_BYTES = 16 * 1024 * 1024  # a phone's full-size photo sent by mistake still gets the "too large" answer
-
-
-async def _cappedBody(request: Request, cap: int) -> bytes | None:
-    """The request body, or None once it passes `cap`, so an oversized body is never held whole. The rest is read
-    and dropped (up to _DRAIN_BYTES): answering before the client finishes sending resets its connection instead."""
-    body, seen = bytearray(), 0
-    async for chunk in request.stream():
-        seen += len(chunk)
-        if seen > cap:
-            body = None
-            if seen > _DRAIN_BYTES:
-                break
-        else:
-            body += chunk
-    return None if body is None else bytes(body)
-
-
 # Declared before the batch routes, so "open" is never read as a batch id.
 @router.get("/open/{projectId}")
 async def listOpenBatches(projectId: str, user: UserContext = Depends(requireActiveSubscription)):
@@ -99,7 +82,7 @@ async def createBatch(projectId: str, user: UserContext = Depends(requireActiveS
 @router.post("/{batchId}/page")
 async def uploadPage(batchId: str, request: Request, user: UserContext = Depends(requireActiveSubscription)):
     """Store one page photo at its index; a page sent again for the same index replaces it."""
-    body = await _cappedBody(request, MAX_PAGE_BYTES + _MULTIPART_ROOM)
+    body = await cappedBody(request, MAX_PAGE_BYTES + _MULTIPART_ROOM)
     if body is None:
         _badRequest(PHOTO_TOO_LARGE)
 
@@ -147,7 +130,7 @@ async def discardBatch(batchId: str, user: UserContext = Depends(requireActiveSu
 @router.post("/{batchId}/confirm", status_code=201)
 async def confirmBatch(batchId: str, request: Request, user: UserContext = Depends(requireActiveSubscription)):
     """Store the user's reviewed table as a project table."""
-    raw = await _cappedBody(request, MAX_CONFIRM_BYTES)
+    raw = await cappedBody(request, MAX_CONFIRM_BYTES)
     if raw is None:
         _badRequest("This table is too large to save. Please split it into smaller batches.")
     try:

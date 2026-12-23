@@ -18,6 +18,7 @@ All endpoints are mounted under `/api/latest/`. Authentication is via `Authoriza
 13. [Webhooks](#13-webhooks)
 14. [Credits](#14-credits)
 15. [Admin Panel](#15-admin-panel)
+16. [Support](#16-support)
 
 ---
 
@@ -2579,6 +2580,56 @@ buckets when required.
 
 **Errors:** `401`, `422` for an unsupported `period`, `503` when Langfuse is not
 configured, or a safe `500` when the Langfuse Metrics API request fails.
+
+---
+
+## 16. Support
+
+### 16.1 `POST /api/latest/support/tickets`
+
+Save the contact form as a support ticket.
+
+**Auth:** Required (`verifyUser`). No active plan is needed.
+
+**Multipart form:**
+
+| Part | Content |
+|---|---|
+| `ticket` | The form as JSON, see below |
+| `screenshots` | Up to 3 images, repeated under the same name. PNG, JPG or WebP by their first bytes, 5 MB each |
+
+**`ticket` JSON:**
+
+| Field | Needed | Notes |
+|---|---|---|
+| `submissionId` | Always | A UUID made once when the form opens. Sending it again returns the same ticket |
+| `kind` | Always | `help` or `feature_request` |
+| `name` | Always | At most 80 characters |
+| `description` | Always | 20 to 2,000 characters |
+| `topic`, `issue` | Help | One of the lists in `api/services/support/catalog.py`. `issue` can be left out when `topic` is `Something else` |
+| `blocking` | Help | `true` when the problem stops the user's work |
+| `projectId` | Optional | Used for the first four topics only. Must be the user's own project |
+| `importSource`, `importSourceOther` | `Importing data` | `CSV`, `Excel`, `PDF`, `PostgreSQL`, `MySQL`, `MongoDB` or `Other`. `Other` needs `importSourceOther` (at most 100 characters) |
+| `chartQuestion` | Optional | `Charts and AI answers` only, at most 500 characters |
+| `paymentDate`, `paymentId` | Optional | `Billing and refunds` only. `YYYY-MM-DD`, and at most 60 characters |
+| `area`, `request` | Feature request | `area` is from the same file. `request` is at most 150 characters |
+| `page`, `appVersion` | Optional | Added by the client. Only the path of `page` is kept |
+
+Card numbers and passwords are replaced with `[removed]` before the text is saved. The ticket's email address is the account's own.
+
+**Response (200):**
+```json
+{"status": "SUCCESS", "data": {"ticketNumber": "T-1042", "email": "user@example.com"}}
+```
+
+**Errors:** `{"status", "message", "errorCode"}`. `message` can be shown to the user.
+
+| Status | `errorCode` | When |
+|---|---|---|
+| `404` | `PROJECT_NOT_FOUND` | The project is not the user's |
+| `422` | `INVALID_FORM` | An answer or a screenshot is missing or wrong |
+| `429` | `RATE_LIMITED` | Over 5 forms in an hour or 20 in a day |
+| `503` | `SUPPORT_UNAVAILABLE` | The form could not be saved. Sending it again with the same `submissionId` is safe |
 
 ---
 

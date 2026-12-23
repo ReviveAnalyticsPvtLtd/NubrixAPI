@@ -511,5 +511,5 @@ def test_an_oversized_body_is_read_to_its_end_so_the_phone_gets_the_answer():
                 sent.append(1)
                 yield b"x" * 1000
 
-    assert asyncio.run(routes._cappedBody(Streaming(), 2500)) is None
+    assert asyncio.run(routes.cappedBody(Streaming(), 2500)) is None
     assert len(sent) == 10  # not cut off at the third chunk: a client still sending would see its connection reset
