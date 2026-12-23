@@ -10,6 +10,7 @@ import uuid
 from api.commons import client as supabaseClient
 from api.services.importJobs import ImportJobs
 from api.services.scanBatchStore import BUCKET as SCAN_BUCKET
+from api.services.support.supportFiles import BUCKET as SUPPORT_BUCKET
 from api.services.adminAuditService import (
     ADMIN_AUDIT_SYSTEM_ACTOR,
     getAdminAuditService,
@@ -128,6 +129,19 @@ class UserErasureExternalCleanup:
             raise RuntimeError("profile storage remains")
         return {"objectsDeleted": deleted}
 
+    def deleteSupportFiles(self, userId: str, support: dict) -> dict:
+        """The user's screenshots, everything stored under their address, and the other files on their tickets."""
+        folders = [f"user/{userId}", *(f"email/{emailHash}" for emailHash in support["emailHashes"])]
+
+        def stored():
+            return [path for folder in folders for path in self._listOptionalPaths(SUPPORT_BUCKET, folder)]
+
+        paths = sorted({*stored(), *support["files"]})
+        deleted = self._removePaths(SUPPORT_BUCKET, paths)
+        if stored():
+            raise RuntimeError("support storage remains")
+        return {"supportObjectsDeleted": deleted}
+
     def stopBilling(self, billingCredentials: list[dict]) -> dict:
         if not billingCredentials:
             return {"providerTokensDeleted": 0}
@@ -181,9 +195,13 @@ class UserErasureExternalCleanup:
         return discovered
 
     def _listScanPaths(self, projectId: str) -> list[str]:
-        """A project's scan page photos; none where the ScanPages bucket was never created."""
+        """A project's scan page photos."""
+        return self._listOptionalPaths(SCAN_BUCKET, projectId)
+
+    def _listOptionalPaths(self, bucketName: str, prefix: str) -> list[str]:
+        """The files under a prefix; none where the bucket was never created."""
         try:
-            return self._listPaths(SCAN_BUCKET, projectId)
+            return self._listPaths(bucketName, prefix)
         except Exception as exc:
             if "bucket not found" in str(exc).lower():
                 return []
@@ -354,6 +372,11 @@ class UserErasureTask:
         storedInventory = request.get("resource_manifest") or {}
         projectIds = sorted(set(inventory.get('projectIds',[])) | set(storedInventory.get('projectIds',[])))
         workspaceIds = sorted(set(inventory.get('workspaceIds',[])) | set(storedInventory.get('workspaceIds',[])))
+        # stored too: a retry can run after the Users row, and with it the address, is gone
+        support = {
+            key: sorted({*inventory.get("support", {}).get(key, []), *storedInventory.get("support", {}).get(key, [])})
+            for key in ("emailHashes", "files")
+        }
         completed = {
             step["step_name"]
             for step in request.get("steps", [])
@@ -362,22 +385,22 @@ class UserErasureTask:
 
         handlers = {
             "revoke_access": lambda: self.external.revokeAccess(userId),
-            "inventory": lambda: self._saveInventory(requestId,projectIds,workspaceIds,workerId),
+            "inventory": lambda: self._saveInventory(requestId,projectIds,workspaceIds,support,workerId),
             "stop_billing": lambda: self._stopBilling(
                 requestId,userId,workerId
             ),
-            "delete_storage": lambda: self.external.deleteStorage(
-                userId, projectIds
+            "delete_storage": lambda: self._deleteStorage(
+                userId, projectIds, support
             ),
             "delete_transient_state": lambda: self._deleteTransientState(
                 userId, projectIds
             ),
             "delete_auth_identity": lambda: self.external.deleteAuthIdentity(userId),
-            "delete_database_data": lambda: self.repository.deleteDatabaseData(
-                requestId, userId, projectIds, workerId=workerId
+            "delete_database_data": lambda: self._deleteDatabaseData(
+                requestId, userId, projectIds, support, workerId
             ),
             "verify_and_finalize": lambda: self._verifyAndFinalize(
-                requestId, userId, projectIds, workerId
+                requestId, userId, projectIds, support, workerId
             ),
         }
 
@@ -435,11 +458,13 @@ class UserErasureTask:
         return {"requestId": requestId, "status": "COMPLETED"}
 
     def _verifyAndFinalize(
-        self, requestId: str, userId: str, projectIds: list[str], workerId: str
+        self, requestId: str, userId: str, projectIds: list[str], support: dict, workerId: str
     ) -> dict:
         self.external.deleteTransientState(userId, projectIds)
         # An import running when delete_storage ran can upload a file after it; its keys are gone now, so remove again.
-        self.external.deleteStorage(userId, projectIds)
+        self._deleteStorage(userId, projectIds, support)
+        # A support ticket being handled when the rows were deleted can be linked to the user after it.
+        self.repository.deleteSupportData(userId, support["emailHashes"])
         databaseResiduals = self.repository.verifyDatabaseErasure(userId)
         if any(databaseResiduals.values()):
             raise RuntimeError("database residuals remain")
@@ -448,13 +473,21 @@ class UserErasureTask:
         self.repository.finalizeRequest(requestId, details,workerId=workerId)
         return details
 
+    def _deleteStorage(self, userId: str, projectIds: list[str], support: dict) -> dict:
+        details = self.external.deleteStorage(userId, projectIds) or {}
+        return {**details, **(self.external.deleteSupportFiles(userId, support) or {})}
+
+    def _deleteDatabaseData(self, requestId, userId, projectIds, support, workerId) -> None:
+        self.repository.deleteSupportData(userId, support["emailHashes"])
+        self.repository.deleteDatabaseData(requestId, userId, projectIds, workerId=workerId)
+
     def _deleteTransientState(self, userId: str, projectIds: list[str]) -> dict:
         cancelled = self.repository.cancelPendingTrialCreditSync(userId)
         details = self.external.deleteTransientState(userId, projectIds) or {}
         return {**details, "trialCreditSyncsCancelled": cancelled}
 
-    def _saveInventory(self,requestId,projectIds,workspaceIds,workerId):
-        self.repository.saveInventory(requestId,projectIds,workspaceIds,workerId=workerId)
+    def _saveInventory(self,requestId,projectIds,workspaceIds,support,workerId):
+        self.repository.saveInventory(requestId,projectIds,workspaceIds,support=support,workerId=workerId)
         return {'projects':len(projectIds),'workspaces':len(workspaceIds)}
 
     def _stopBilling(self, requestId, userId, workerId) -> dict:

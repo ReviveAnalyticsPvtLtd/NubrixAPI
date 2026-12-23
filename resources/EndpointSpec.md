@@ -2335,7 +2335,8 @@ normalize to `null`, and the maximum length is 1,000 characters.
 Reusing the same idempotency key for the same user returns the same request.
 Reusing it for another user returns `409`. A user may have only one active
 erasure request. The workflow automatically cleans owned database data,
-Supabase Storage and Auth, Redis/cache state, and local billing credentials;
+support tickets and their files, Supabase Storage and Auth, Redis/cache state,
+and local billing credentials;
 retained billing/audit records are anonymized.
 
 The returned `requestId` is for audit and log correlation. There is no erasure

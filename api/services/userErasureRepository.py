@@ -14,6 +14,7 @@ import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
 from api.adminErrors import AdminApiError
+from api.services.support.supportErasure import countSupportRows, deleteSupportRows, supportInventory
 from api.services.userErasureRetention import (
     assertErasureLease, retentionAvailable, prepareRetention, archiveOriginals, purchaseErasureInventory,
     operationalMetadata, PROTECTED_EVENTS,
@@ -500,6 +501,7 @@ class UserErasureRepository:
                     "workspaceIds": workspaceIds,
                     "billingCredentials": [],
                     "purchaseStorage": purchaseErasureInventory(cursor, userId),
+                    "support": supportInventory(cursor, userId),
                 }
         finally:
             connection.close()
@@ -533,7 +535,7 @@ class UserErasureRepository:
         )
 
     def saveInventory(
-        self, requestId: str, projectIds: list[str], workspaceIds: list[str], *, workerId=None
+        self, requestId: str, projectIds: list[str], workspaceIds: list[str], *, support=None, workerId=None
     ) -> None:
         self._execute(
             """
@@ -546,6 +548,7 @@ class UserErasureRepository:
                     {
                         "projectIds": [str(value) for value in projectIds],
                         "workspaceIds": [str(value) for value in workspaceIds],
+                        "support": support or {},
                     }
                 ),
                 requestId,
@@ -701,6 +704,14 @@ class UserErasureRepository:
         finally:
             connection.close()
 
+    def deleteSupportData(self, userId: str, emailHashes: list[str]) -> None:
+        connection = self.connectionFactory()
+        try:
+            with connection, connection.cursor() as cursor:
+                deleteSupportRows(cursor, userId, emailHashes)
+        finally:
+            connection.close()
+
     def verifyDatabaseErasure(self, userId: str) -> dict:
         checks = (
             ("Users", '"userId"'),
@@ -735,6 +746,8 @@ class UserErasureRepository:
                     count = int(cursor.fetchone()[0])
                     if count:
                         residuals[tableName] = count
+                if count := countSupportRows(cursor, userId):
+                    residuals["support.tickets"] = count
             return residuals
         finally:
             connection.close()
