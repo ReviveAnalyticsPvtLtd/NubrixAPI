@@ -10,4 +10,5 @@ CREATE DATABASE migration_rehearsal_test;
 CREATE DATABASE website_visit_test;
 CREATE DATABASE website_visit_migration_test;
 CREATE DATABASE scan_batch_test;
+CREATE DATABASE support_schema_test;
 CREATE DATABASE smoke_test;
