@@ -82,7 +82,8 @@ def _save(form: SupportForm, images: list[dict], user: UserContext, browser: str
         return existing
     plan, planStatus = _plan(user.userId)
     attachments = [
-        {"name": maskSecrets("".join(c for c in image["name"] if c.isprintable()))[:200] or f"screenshot-{number}",
+        # cut first: cleaning takes far longer for a longer text
+        {"name": maskSecrets("".join(c for c in image["name"][:200] if c.isprintable())) or f"screenshot-{number}",
          "type": image["type"], "size": len(image["data"]),
          "path": uploadFormImage(user.userId, submissionId, number, image["data"], image["type"])}
         for number, image in enumerate(images, start=1)
