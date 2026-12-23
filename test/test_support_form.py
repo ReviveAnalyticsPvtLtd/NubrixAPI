@@ -3,6 +3,7 @@
 Tests that need the support tables run on the disposable PostgreSQL named by SUPPORT_TEST_DATABASE_URL.
 """
 import json
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -246,6 +247,15 @@ def test_a_help_form_is_saved_with_its_screenshots(env, admin):
                               ("three.webp", "image/webp", len(WEBP), f"{folder}/3.webp")]
     assert env.bucket.name == "SupportFiles"
     assert env.bucket.files[f"{folder}/2.jpg"] == (JPEG, "image/jpeg")
+
+
+@needsDatabase
+def test_a_very_long_file_name_is_cut(env, admin):
+    began = time.monotonic()
+    answer = env.send(helpForm(), [("a." * 20_000, PNG)])
+    assert time.monotonic() - began < 2
+    ticketId = int(answer.json()["data"]["ticketNumber"][2:])
+    assert rows(admin, "select name from support.attachments where ticket_id = %s", ticketId) == [("a." * 100,)]
 
 
 @needsDatabase
