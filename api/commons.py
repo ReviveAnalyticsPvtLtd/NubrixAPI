@@ -410,16 +410,21 @@ def giveTableNameBack(supabaseClient, projectId: str, transformationId: str, tab
     return False
 
 
+def fileState(entry: dict) -> dict:
+    """What storage's listing entry says about a file. Any write to the file changes it."""
+    return {
+        "id": entry.get("id"),
+        "updated_at": entry.get("updated_at"),
+        "eTag": (entry.get("metadata") or {}).get("eTag"),
+    }
+
+
 def tableFileState(supabaseClient, projectId: str, tableName: str) -> dict | None:
     """What storage reports for a table's file, or None when there is none. Any write to the file changes it."""
     fileName = f"{tableName}.parquet"
     for entry in supabaseClient.storage.from_("AnalyticsHub").list(projectId, {"search": fileName}):
         if entry.get("name") == fileName:
-            return {
-                "id": entry.get("id"),
-                "updated_at": entry.get("updated_at"),
-                "eTag": (entry.get("metadata") or {}).get("eTag"),
-            }
+            return fileState(entry)
     return None
 
 
