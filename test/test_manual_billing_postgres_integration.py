@@ -45,6 +45,35 @@ def test_verified_authorization_is_durable_without_paid_coverage(postgres):
     repository.finalizeCapturedPayment(evidence)
     assert repository.attemptById(user, intent.attemptId)['payment_status'] == 'captured'
 
+
+def test_declined_payment_is_counted_as_failed_by_billing_metrics(postgres):
+    from types import SimpleNamespace
+    from api.services.billing.billingMetricsService import BillingMetricsService
+    from api.services.billing.manualBillingContracts import CheckoutRequest
+    from api.services.billing.manualBillingRecoveryService import ManualBillingRecoveryService
+    repository = ManualBillingRepository(lambda: psycopg2.connect(postgres))
+    metrics = BillingMetricsService.__new__(BillingMetricsService)
+    metrics.manualRepository = repository
+    windowStart = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    before = metrics._collectPaymentOutcomes(windowStart)
+    for reason in ('card_declined', 'payment_cancelled'):
+        user, order = 'declined-' + str(uuid.uuid4()), 'order-' + str(uuid.uuid4())
+        with psycopg2.connect(postgres) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute('INSERT INTO public."Users"("userId") VALUES(%s)', (user,))
+        repository.ensureCanonicalSubscription(user)
+        intent = repository.reserveCheckout(CheckoutRequest(user, 'initial_purchase', 'monthly_prepaid',
+            {'domains': ['banking']}, 'declined', expectedCatalogRevision=1))
+        repository.bindProviderOrder(intent.attemptId, {'id': order})
+        money = {'amount': intent.amount, 'currency': intent.currency}
+        provider = SimpleNamespace(order=SimpleNamespace(
+            fetch=lambda orderId: {'id': orderId, 'status': 'attempted', **money},
+            payments=lambda orderId, params: {'items': [
+                {'id': 'pay-' + orderId, 'order_id': orderId, 'status': 'failed', 'error_reason': reason, **money}]}))
+        ManualBillingRecoveryService(repository, provider, {}).recoverAttempt(repository.attemptById(user, intent.attemptId))
+    after = metrics._collectPaymentOutcomes(windowStart)
+    assert after == {'captured': before['captured'], 'failed': before['failed'] + 1}
+
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_MANUAL_BILLING_INTEGRATION") != "1", reason="Disposable PostgreSQL opt-in required; skipped is UNVERIFIED")
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime.now(timezone.utc)
