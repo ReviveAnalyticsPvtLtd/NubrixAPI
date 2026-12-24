@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
+from api.services.billing.checkoutRecoveryPolicy import declineReason
 from api.services.billing.paymentPolicy import captureWindowMinutes
 from api.services.billing.manualBillingContracts import (
     CheckoutIntent,
@@ -565,7 +566,8 @@ class ManualBillingRepository:
                 latest = max([*started, *([_utc(previous['latestPaymentCreatedAt'])] if previous.get('latestPaymentCreatedAt') else [])], default=None)
                 billing['providerObservation'] = {'orderId': snapshot.providerOrderId,
                     'outcome': snapshot.outcome, 'checkedAt': snapshot.observedAt.isoformat(),
-                    'complete': snapshot.complete, 'hasPayments': bool(snapshot.payments)}
+                    'complete': snapshot.complete, 'hasPayments': bool(snapshot.payments),
+                    'declineReason': declineReason(snapshot)}
                 statuses = {p.get('status') for p in snapshot.payments}
                 if snapshot.complete and not statuses - {'created', 'authorized', 'captured', 'failed', 'refunded'}:
                     billing['providerObservation']['authorizationActive'] = 'authorized' in statuses
