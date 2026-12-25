@@ -207,12 +207,12 @@ class ManagementService:
                 os.environ["SECRET_KEY"],
                 algorithms = ["HS256"]
             )
-            data = pd.DataFrame(self.client.table("Projects").select("*").execute().data)
-            if len(data) == 0:
-                return data
-            else:
-                data = data[(data["ownerUserId"] == decodedToken["userId"]) & (data["workspaceId"] == workspaceId)]
-                return data
+            return pd.DataFrame(
+                self.client.table("Projects").select("*")
+                .eq("ownerUserId", decodedToken["userId"])
+                .eq("workspaceId", workspaceId)
+                .execute().data
+            )
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
@@ -237,8 +237,7 @@ class ManagementService:
                 os.environ["SECRET_KEY"],
                 algorithms = ["HS256"]
             )
-            data = pd.DataFrame(self.client.table("Workspaces").select("*").execute().data)
-            data = data[data["ownerId"] == decodedToken["userId"]]
+            data = pd.DataFrame(self.client.table("Workspaces").select("*").eq("ownerId", decodedToken["userId"]).execute().data)
             subscription = self._getCanonicalSubscription(decodedToken["userId"])
             subscribedExperts = subscriptionExperts(subscription)
             response = {
@@ -1042,7 +1041,7 @@ class ManagementService:
             CustomException: For any errors during retrieval.
         """
         try:
-            searchResult = list(filter(lambda x: True if x["projectId"] == projectId else False, self.client.table("Projects").select("*").execute().data))[0]
+            searchResult = self.client.table("Projects").select("*").eq("projectId", projectId).execute().data[0]
             triggers = searchResult.get("triggers")
             if triggers:
                 triggers = triggers.split(", ")
@@ -1070,10 +1069,8 @@ class ManagementService:
         try:
             userId = jwt.decode(token = token, key = os.environ["SECRET_KEY"], algorithms = ["HS256"]).get("userId")
             allTriggers = list()
-            allProjects = self.client.table("Projects").select("*").execute().data or []
+            allProjects = self.client.table("Projects").select("*").eq("ownerUserId", userId).execute().data or []
             for project in allProjects:
-                if project.get("ownerUserId") != userId:
-                    continue
                 triggers = project.get("triggers")
                 if not triggers or pd.isna(triggers):
                     continue

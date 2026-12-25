@@ -36,14 +36,8 @@ def _service(
     from api.services.billing.billingMetricsService import BillingMetricsService
 
     class TestMetricsService(BillingMetricsService):
-        def _collectRecurringMetrics(self, _windowStart):
-            return {"queued": 0, "captured": 0, "failed": 0}
-
-        def _collectThresholdRedirects(self, _windowStart):
-            return {"count": 0}
-
-        def _collectTokenPrecheckFailures(self, _windowStart):
-            return {"count": 0}
+        def _collectPaymentOutcomes(self, _windowStart):
+            return {"captured": 0, "failed": 0}
 
         def _collectReconciliationMetrics(self):
             return {"unresolvedAttempts": 0}

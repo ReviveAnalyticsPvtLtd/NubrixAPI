@@ -4,9 +4,7 @@ billingMetricsService.py
 Observability service for billing operations.
 
 Provides metric collection for:
-    - Recurring charge outcomes (queued, captured, failed).
-    - Threshold redirect events.
-    - Token precheck failures.
+    - Checkout payment outcomes (captured, failed).
     - Reconciliation mismatches.
 
 Also provides alert evaluation against configurable thresholds for:
@@ -23,6 +21,7 @@ __all__ = ["BillingMetricsService"]
 from api.services.billing.billingEventService import BillingEventService
 from api.commons import client
 from utils.logger import logger
+from psycopg2.extras import RealDictCursor
 import datetime
 import os
 
@@ -49,6 +48,8 @@ _NOTIFICATION_FAILURE_RATE_THRESHOLD = float(
     os.environ.get("NOTIFICATION_FAILURE_RATE_THRESHOLD", "0.1")
 )
 _EXPIRY_SWEEP_MAX_AGE_HOURS = 26
+# One declined card out of one is 100%: too few payments to call a spike.
+_MIN_FAILED_PAYMENTS = 3
 
 
 
@@ -95,9 +96,7 @@ class BillingMetricsService:
         metrics = {
             "collectedAt": now.isoformat(),
             "windowHours": _METRICS_WINDOW_HOURS,
-            "recurring": self._collectRecurringMetrics(windowStart),
-            "thresholdRedirects": self._collectThresholdRedirects(windowStart),
-            "tokenPrecheckFailures": self._collectTokenPrecheckFailures(windowStart),
+            "payments": self._collectPaymentOutcomes(windowStart),
             "reconciliation": self._collectReconciliationMetrics(),
             "webhookBacklog": self._collectWebhookBacklog(),
             "notificationDelivery": (
@@ -109,9 +108,8 @@ class BillingMetricsService:
 
         logger.info(
             f"Billing metrics collected — "
-            f"queued={metrics['recurring']['queued']}, "
-            f"captured={metrics['recurring']['captured']}, "
-            f"failed={metrics['recurring']['failed']}, "
+            f"captured={metrics['payments']['captured']}, "
+            f"failed={metrics['payments']['failed']}, "
             f"backlog={metrics['webhookBacklog']['count']}"
         )
         return metrics
@@ -131,8 +129,11 @@ class BillingMetricsService:
         metrics = self.collectMetrics()
         alerts = []
 
-        failureRate = self._computeFailureRate(metrics["recurring"])
-        if failureRate > _FAILURE_RATE_SPIKE_THRESHOLD:
+        failureRate = self._computeFailureRate(metrics["payments"])
+        if (
+            failureRate > _FAILURE_RATE_SPIKE_THRESHOLD
+            and metrics["payments"]["failed"] >= _MIN_FAILED_PAYMENTS
+        ):
             alerts.append({
                 "alertType": "failure_rate_spike",
                 "severity": "HIGH",
@@ -275,62 +276,30 @@ class BillingMetricsService:
 
         return alerts
 
-    def _collectRecurringMetrics(self, windowStart: str) -> dict:
+    def _collectPaymentOutcomes(self, windowStart: str) -> dict:
         """
-        Count recurring charge outcomes (queued, captured, failed) within
-        the metrics window using billing_events.
+        Count checkout attempts started within the window that were paid or
+        failed. Failed means the provider never opened the order, or its last
+        payment listing shows a decline and no money (``declineReason``).
+        Closed, expired, cancelled and pending checkouts count as neither.
 
         Args:
             windowStart: ISO timestamp for the start of the window.
 
         Returns:
-            dict: Counts of queued, captured, and failed charges.
+            dict: Counts of captured and failed attempts.
         """
-        queued = self._countLogEvents(
-            "billing.renewal_queued", windowStart
-        )
-        captured = self._countLogEvents(
-            "billing.renewal_charged", windowStart
-        ) + self._countLogEvents(
-            "billing.annual_renewal_charged", windowStart
-        )
-        failed = self._countLogEvents(
-            "billing.renewal_failed", windowStart
-        ) + self._countLogEvents(
-            "billing.annual_renewal_failed", windowStart
-        )
+        def operation(connection):
+            with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute("""select
+                    count(*) filter (where payment_status='captured') as captured,
+                    count(*) filter (where payment_status='failed' or (payment_status<>'captured'
+                      and metadata_json->'manualBilling'->'providerObservation'->>'declineReason' is not null)) as failed
+                    from public.billing_events
+                    where event_category='payment_attempt' and attempted_at >= %s""", (windowStart,))
+                return dict(cursor.fetchone())
 
-        return {"queued": queued, "captured": captured, "failed": failed}
-
-    def _collectThresholdRedirects(self, windowStart: str) -> dict:
-        """
-        Count threshold redirect events within the metrics window.
-
-        Args:
-            windowStart: ISO timestamp for the start of the window.
-
-        Returns:
-            dict: Count of threshold redirected charges.
-        """
-        count = self._countLogEvents(
-            "billing.threshold_redirected", windowStart
-        )
-        return {"count": count}
-
-    def _collectTokenPrecheckFailures(self, windowStart: str) -> dict:
-        """
-        Count token precheck failure events within the metrics window.
-
-        Args:
-            windowStart: ISO timestamp for the start of the window.
-
-        Returns:
-            dict: Count of precheck failures.
-        """
-        count = self._countLogEvents(
-            "billing.token_precheck_failed", windowStart
-        )
-        return {"count": count}
+        return self.manualRepository._run(operation)
 
     def _collectReconciliationMetrics(self) -> dict:
         """
@@ -420,41 +389,21 @@ class BillingMetricsService:
             parsed = parsed.replace(tzinfo=datetime.timezone.utc)
         return parsed.astimezone(datetime.timezone.utc)
 
-    def _countLogEvents(self, eventType: str, windowStart: str) -> int:
-        """
-        Count billing_events entries of a given eventType within the window.
-
-        Args:
-            eventType: The billing event type to count.
-            windowStart: ISO timestamp for the start of the window.
-
-        Returns:
-            int: Number of matching log entries.
-        """
-        result = (
-            self.client.table("billing_events")
-            .select("id", count="exact")
-            .eq("event_type", eventType)
-            .gte("occurred_at", windowStart)
-            .execute()
-        )
-        return result.count if hasattr(result, "count") and result.count is not None else len(result.data)
-
     @staticmethod
-    def _computeFailureRate(recurringMetrics: dict) -> float:
+    def _computeFailureRate(payments: dict) -> float:
         """
-        Compute the failure rate from recurring charge metrics.
+        Compute the failure rate from checkout payment outcomes.
 
         Args:
-            recurringMetrics: Dict with queued, captured, failed counts.
+            payments: Dict with captured and failed counts.
 
         Returns:
             float: Failure rate between 0.0 and 1.0.
         """
-        total = recurringMetrics["captured"] + recurringMetrics["failed"]
+        total = payments["captured"] + payments["failed"]
         if total == 0:
             return 0.0
-        return recurringMetrics["failed"] / total
+        return payments["failed"] / total
 
     def _persistAlerts(self, alerts: list[dict]) -> None:
         """
