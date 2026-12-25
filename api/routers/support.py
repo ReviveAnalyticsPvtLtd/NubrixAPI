@@ -75,11 +75,10 @@ def _plan(userId: str) -> tuple[str | None, str | None]:
         return None, None
 
 
-def _save(form: SupportForm, images: list[dict], user: UserContext, browser: str) -> int:
+def _save(form: SupportForm, images: list[dict], user: UserContext, browser: str) -> None:
     submissionId = str(form.submissionId)
-    existing = supportRepository.checkForm(user.userId, submissionId)
-    if existing is not None:
-        return existing
+    if supportRepository.checkForm(user.userId, submissionId) is not None:
+        return
     plan, planStatus = _plan(user.userId)
     attachments = [
         # cut first: cleaning takes far longer for a longer text
@@ -95,7 +94,7 @@ def _save(form: SupportForm, images: list[dict], user: UserContext, browser: str
         "projectId": form.project, "plan": plan, "submissionId": submissionId,
         "form": {**form.answers(), "browser": browser[:300], **({"planStatus": planStatus} if planStatus else {})},
     }
-    return supportRepository.saveForm(ticket, {"subject": form.subject, "body": form.description}, attachments)
+    supportRepository.saveForm(ticket, {"subject": form.subject, "body": form.description}, attachments)
 
 
 @router.post("/tickets")
@@ -105,7 +104,7 @@ async def createTicket(request: Request, user: UserContext = Depends(verifyUser)
         form, images = await _readForm(request)
         if form.project:
             await asyncio.to_thread(requireProjectOwner, form.project, user)
-        ticketId = await asyncio.to_thread(_save, form, images, user, request.headers.get("user-agent", ""))
+        await asyncio.to_thread(_save, form, images, user, request.headers.get("user-agent", ""))
     except InvalidForm as e:
         _refuse(422, str(e), "INVALID_FORM", "invalid")
     except RateLimited:
@@ -117,4 +116,4 @@ async def createTicket(request: Request, user: UserContext = Depends(verifyUser)
         # only the type: a database error can quote the row, which holds the customer's text
         logger.error("Support form could not be saved for userId={}: {}", user.userId, type(e).__name__)
         _refuse(503, "Support is not available right now. Please try again later.", "SUPPORT_UNAVAILABLE", type(e).__name__)
-    return ORJSONResponse({"status": "SUCCESS", "data": {"ticketNumber": f"T-{ticketId}", "email": user.email}})
+    return ORJSONResponse({"status": "SUCCESS", "data": {"email": user.email}})
