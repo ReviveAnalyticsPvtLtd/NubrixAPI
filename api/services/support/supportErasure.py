@@ -11,10 +11,12 @@ from api.services.support.supportFiles import emailFolder
 _HASH = "encode(sha256(convert_to(lower(trim({})), 'UTF8')), 'hex') = any(%(hashes)s)"
 _TICKETS = f"(user_id = %(userId)s or {_HASH.format('email')})"
 _MESSAGES = f"(ticket_id in (select id from support.tickets where {_TICKETS}) or {_HASH.format('sender_email')})"
+_DRAFTS = (f"(ticket_id in (select id from support.tickets where {_TICKETS}) "
+           f"or for_message_id in (select id from support.messages where {_MESSAGES}))")
 
 
-def _tablesExist(cursor) -> bool:
-    cursor.execute("select to_regclass('support.tickets') is not null")
+def _tablesExist(cursor, name: str = "tickets") -> bool:
+    cursor.execute("select to_regclass(%s) is not null", (f"support.{name}",))
     return cursor.fetchone()[0]
 
 
@@ -34,9 +36,21 @@ def supportInventory(cursor, userId: str) -> dict:
 
 
 def deleteSupportRows(cursor, userId: str, emailHashes: list[str]) -> None:
-    """Delete the user's messages and tickets; drafts, replies and file rows go with them."""
+    """Delete the user's messages and tickets; drafts, replies and file rows go with them.
+
+    An answer learned from them stays only while it is approved for every customer. Any other is emptied and not
+    deleted, because a newer version may point to it.
+    """
     if _tablesExist(cursor):
         values = {"userId": userId, "hashes": emailHashes}
+        if _tablesExist(cursor, "learned_answers"):
+            # locked first, so that nothing more is learned from them
+            cursor.execute(f"select 1 from support.drafts where {_DRAFTS} for update", values)
+            cursor.execute(
+                f"""update support.learned_answers set question = '[removed]', answer = '[removed]', status = 'replaced'
+                    where status <> 'approved' and source_draft_id in (select id from support.drafts where {_DRAFTS})""",
+                values,
+            )
         cursor.execute(f"delete from support.messages where {_MESSAGES}", values)
         cursor.execute(f"delete from support.tickets where {_TICKETS}", values)
 

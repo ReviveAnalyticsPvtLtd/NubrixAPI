@@ -1,4 +1,4 @@
-"""The support migration: its login reaches the five support tables and nothing else.
+"""The support migrations: their login reaches the six support tables and nothing else.
 
 The database tests run on a disposable PostgreSQL named by SUPPORT_TEST_DATABASE_URL and skip without it.
 SUPPORT_TEST_REAL_SUPABASE=1 points them at a local Supabase, whose own schemas are then checked as they are.
@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 MIGRATION = next(Path("supabase/migrations").glob("*_create_support_schema.sql"))
-TABLES = {"tickets", "messages", "drafts", "attachments", "mailbox_state"}
+LEARNING = next(Path("supabase/migrations").glob("*_add_support_learning.sql"))
+TABLES = {"tickets", "messages", "drafts", "attachments", "mailbox_state", "learned_answers"}
 
 
 def sql() -> str:
@@ -66,6 +67,7 @@ def admin():
         rows(connection, "drop schema if exists support cascade")
         rows(connection, SUPABASE_STUBS)
     rows(connection, MIGRATION.read_text(encoding="utf-8"))
+    rows(connection, LEARNING.read_text(encoding="utf-8"))
     yield connection
     connection.close()
 
@@ -89,8 +91,9 @@ def ticket(admin):
 
 
 @needsDatabase
-def test_applying_the_migration_twice_is_safe(admin, ticket):
+def test_applying_the_migrations_twice_is_safe(admin, ticket):
     rows(admin, MIGRATION.read_text(encoding="utf-8"))
+    rows(admin, LEARNING.read_text(encoding="utf-8"))
     assert rows(admin, "select id from support.tickets where id = %s", ticket) == [(ticket,)]
 
 
@@ -115,7 +118,7 @@ def test_the_login_reads_adds_and_changes_support_rows(support, admin):
 
 @needsDatabase
 @pytest.mark.parametrize("statement", [
-    "delete from support.tickets", "truncate support.tickets", "drop table support.tickets",
+    "delete from support.tickets", "truncate support.tickets", "drop table support.tickets", "delete from support.learned_answers",
     "create table support.extra (id int)", "alter table support.tickets add column extra text",
 ])
 def test_the_login_cannot_delete_or_reshape(support, statement):
@@ -226,3 +229,35 @@ def test_deleting_a_ticket_deletes_everything_on_it(admin):
     rows(admin, "delete from support.tickets where id = %s", ticketId)
     for table in ("messages", "drafts", "attachments"):
         assert rows(admin, f"select count(*) from support.{table} where ticket_id = %s", ticketId) == [(0,)], table
+
+
+@needsDatabase
+def test_a_learned_answer_outlives_the_ticket_it_came_from(admin, support):
+    ticketId = rows(admin, "insert into support.tickets (kind, source, name, email) "
+                           "values ('help', 'email', 'Test', 'gone@example.test') returning id")[0][0]
+    draft = rows(admin, "insert into support.drafts (ticket_id, decision, decided_by, decided_at, final_text) "
+                        "values (%s, 'written', 'U1', now(), 'Hello') returning id", ticketId)[0][0]
+    learned = rows(support, "insert into support.learned_answers (question, answer, source_draft_id) "
+                            "values ('How?', 'Like this.', %s) returning id, status", draft)[0]
+    assert learned[1] == "suggested"
+    # what the service writes while it learns
+    for statement in ("update support.learned_answers set tested_ok = true, tested_at = now() where id = %s", "update support.drafts set learned_at = now() where id = %s"):
+        assert rows(support, f"{statement} returning 1", learned[0] if "answers" in statement else draft) == [(1,)]
+    rows(support, "update support.mailbox_state set last_report = now()")
+    rows(admin, "delete from support.tickets where id = %s", ticketId)
+    assert rows(support, "select answer, source_draft_id from support.learned_answers where id = %s", learned[0]) == [("Like this.", None)]
+    rows(admin, "delete from support.learned_answers where id = %s", learned[0])
+
+
+@needsDatabase
+def test_a_learned_answer_counts_only_with_the_name_of_who_decided(support):
+    import psycopg2
+    for status in ("approved", "off"):
+        with pytest.raises(psycopg2.errors.CheckViolation):
+            rows(support, "insert into support.learned_answers (question, answer, status) values ('How?', 'So.', %s)", status)
+
+
+@needsDatabase
+def test_no_other_role_reaches_a_learned_answer(admin):
+    for role in ("anon", "authenticated", "service_role", "public"):
+        assert rows(admin, "select has_table_privilege(%s, 'support.learned_answers', 'select')", role) == [(False,)], role
