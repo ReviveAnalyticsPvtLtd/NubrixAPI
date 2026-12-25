@@ -240,6 +240,10 @@ def test_a_learned_answer_outlives_the_ticket_it_came_from(admin, support):
     learned = rows(support, "insert into support.learned_answers (question, answer, source_draft_id) "
                             "values ('How?', 'Like this.', %s) returning id, status", draft)[0]
     assert learned[1] == "suggested"
+    # what the service writes while it learns
+    for statement in ("update support.learned_answers set tested_ok = true, tested_at = now() where id = %s", "update support.drafts set learned_at = now() where id = %s"):
+        assert rows(support, f"{statement} returning 1", learned[0] if "answers" in statement else draft) == [(1,)]
+    rows(support, "update support.mailbox_state set last_report = now()")
     rows(admin, "delete from support.tickets where id = %s", ticketId)
     assert rows(support, "select answer, source_draft_id from support.learned_answers where id = %s", learned[0]) == [("Like this.", None)]
     rows(admin, "delete from support.learned_answers where id = %s", learned[0])

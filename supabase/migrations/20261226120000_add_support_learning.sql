@@ -1,6 +1,6 @@
 -- Customer support: general answers learned from replies that a person wrote or corrected. The support service suggests
--- them, a person approves them, and then the AI may use them. They hold nothing about a customer, so they stay when a
--- ticket or an account is deleted.
+-- them, a person approves them, and then the AI may use them. An approved answer is meant for every customer, so it
+-- stays when the ticket or the account behind it is deleted. The backend's account erasure empties all others.
 
 create table if not exists support.learned_answers (
     id bigint generated always as identity primary key,
