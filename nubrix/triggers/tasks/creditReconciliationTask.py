@@ -118,20 +118,24 @@ class CreditReconciliationTask:
             else:
                 creditService = self._creditService
 
-            rows = (
+            # One read returns a limited number of rows; continue after the last user, since offsets shift when rows change.
+            userIds = []
+            while page := (
                 client.table("credit_balances")
                 .select("user_id")
                 .gt("monthly_token_quota", 0)
+                .gt("user_id", userIds[-1] if userIds else "")
+                .order("user_id")
                 .execute()
-            )
+            ).data:
+                userIds.extend(row["user_id"] for row in page)
 
-            if not rows.data:
+            if not userIds:
                 logger.info("Credit reconciliation task: no balances to reconcile")
                 return {"reconciledCount": 0}
 
             reconciledCount = 0
-            for row in rows.data:
-                userId = row.get("user_id")
+            for userId in userIds:
                 try:
                     creditService.reconcile(userId)
                     reconciledCount += 1

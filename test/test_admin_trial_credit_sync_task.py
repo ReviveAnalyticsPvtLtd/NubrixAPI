@@ -82,14 +82,20 @@ def test_sweep_retries_pending_extensions():
 def test_credit_reconciliation_delegates_atomic_guard_to_credit_service():
     from nubrix.triggers.tasks import creditReconciliationTask as module
 
+    pages = iter([[{"user_id": "pending-user"}, {"user_id": "normal-user"}], []])
+
     class Result:
-        data = [{"user_id": "pending-user"}, {"user_id": "normal-user"}]
+        def __init__(self):
+            self.data = next(pages)
 
     class Query:
         def select(self, *_args):
             return self
 
         def gt(self, *_args):
+            return self
+
+        def order(self, *_args):
             return self
 
         def execute(self):
