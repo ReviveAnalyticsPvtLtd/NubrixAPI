@@ -102,6 +102,11 @@ class Broken:
         raise ConnectionError("billing is down")
 
 
+def savedTicket(admin, env):
+    [(ticketId,)] = rows(admin, "select id from support.tickets where user_id = %s", env.user.userId)
+    return ticketId
+
+
 # ---- the checks, without a database ----
 
 @pytest.mark.parametrize("changes,message", [
@@ -228,9 +233,8 @@ def test_a_help_form_is_saved_with_its_screenshots(env, admin):
                     chartQuestion="Show sales", description="The total is wrong. My password is Hunter2!")
     answer = env.send(form, [("one.png", PNG), ("two\u202e.jpg", JPEG), ("three.webp", WEBP)])
     assert answer.status_code == 200, answer.text
-    number = answer.json()["data"]["ticketNumber"]
-    assert answer.json() == {"status": "SUCCESS", "data": {"ticketNumber": number, "email": "Owner@test.example"}}
-    ticketId = int(number.removeprefix("T-"))
+    assert answer.json() == {"status": "SUCCESS", "data": {"email": "Owner@test.example"}}
+    ticketId = savedTicket(admin, env)
 
     assert rows(admin, """select kind, source, topic, issue, blocking, name, email, user_id, project_id, plan, status,
                                  person_required, form - 'browser' from support.tickets where id = %s""", ticketId) == [(
@@ -252,15 +256,16 @@ def test_a_help_form_is_saved_with_its_screenshots(env, admin):
 @needsDatabase
 def test_a_very_long_file_name_is_cut(env, admin):
     began = time.monotonic()
-    answer = env.send(helpForm(), [("a." * 20_000, PNG)])
+    env.send(helpForm(), [("a." * 20_000, PNG)])
     assert time.monotonic() - began < 2
-    ticketId = int(answer.json()["data"]["ticketNumber"][2:])
+    ticketId = savedTicket(admin, env)
     assert rows(admin, "select name from support.attachments where ticket_id = %s", ticketId) == [("a." * 100,)]
 
 
 @needsDatabase
 def test_a_feature_request_is_saved(env, admin):
-    ticketId = int(env.send(request()).json()["data"]["ticketNumber"][2:])
+    env.send(request())
+    ticketId = savedTicket(admin, env)
     assert rows(admin, "select kind, topic, issue, blocking, form->>'request' from support.tickets where id = %s", ticketId) == [
         ("feature_request", "Dashboards and KPIs", None, None, "Email me my dashboard")]
 
@@ -268,7 +273,8 @@ def test_a_feature_request_is_saved(env, admin):
 @needsDatabase
 def test_a_failed_plan_lookup_does_not_stop_the_form(env, admin, monkeypatch):
     monkeypatch.setattr(support, "subscriptionEntitlementService", Broken())
-    ticketId = int(env.send(helpForm()).json()["data"]["ticketNumber"][2:])
+    env.send(helpForm())
+    ticketId = savedTicket(admin, env)
     assert rows(admin, "select plan from support.tickets where id = %s", ticketId) == [(None,)]
 
 
@@ -285,8 +291,8 @@ def test_the_same_form_twice_gives_one_ticket(env, admin):
 def test_the_same_form_at_the_same_moment_gives_one_ticket(env, admin):
     form = helpForm()
     with ThreadPoolExecutor(8) as pool:
-        numbers = {answer.json()["data"]["ticketNumber"] for answer in pool.map(lambda _: env.send(form), range(8))}
-    assert len(numbers) == 1
+        codes = [answer.status_code for answer in pool.map(lambda _: env.send(form), range(8))]
+    assert codes == [200] * 8
     assert rows(admin, "select count(*) from support.tickets where user_id = %s", env.user.userId) == [(1,)]
 
 
@@ -296,7 +302,7 @@ def test_the_sixth_form_in_an_hour_is_refused(env, admin):
     with ThreadPoolExecutor(9) as pool:
         codes = sorted(answer.status_code for answer in pool.map(env.send, forms))
     assert codes == [200] * 5 + [429] * 4
-    # a form that was saved before the limit was reached still gets its number
+    # a form that was saved before the limit was reached is still accepted
     saved = str(rows(admin, "select submission_id from support.tickets where user_id = %s limit 1", env.user.userId)[0][0])
     assert env.send(helpForm(submissionId=saved)).status_code == 200
 

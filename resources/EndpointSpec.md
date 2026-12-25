@@ -2620,7 +2620,7 @@ Card numbers and passwords are replaced with `[removed]` before the text is save
 
 **Response (200):**
 ```json
-{"status": "SUCCESS", "data": {"ticketNumber": "T-1042", "email": "user@example.com"}}
+{"status": "SUCCESS", "data": {"email": "user@example.com"}}
 ```
 
 **Errors:** `{"status", "message", "errorCode"}`. `message` can be shown to the user.
