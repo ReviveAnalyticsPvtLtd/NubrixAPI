@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+from fastapi import UploadFile
 
 from api.services.dataLoadService import DataLoadService
 from utils import storedTables
@@ -130,6 +131,82 @@ def test_macroWorkbookIsLoadedLikeAnyExcelFile(loader, name):
 def test_excelUploadStillRefusesOtherFileTypes(loader):
     with pytest.raises(CustomException) as caught:
         asyncio.run(loader.loadExcelData(PROJECT, [_upload(b"x", "book.docm")]))
+
+    assert caught.value.statusCode == 415
+    assert loader.bucket.uploads == {}
+
+
+# ISS-097: two tables of one upload never share a name, because the later one would silently replace the first.
+def _workbook(name: str, sheets: dict[str, list[int]]) -> UploadFile:
+    book = io.BytesIO()
+    with pd.ExcelWriter(book) as writer:
+        for sheet, amounts in sheets.items():
+            pd.DataFrame({"amount": amounts}).to_excel(writer, sheet_name=sheet, index=False)
+    book.seek(0)
+    return UploadFile(book, filename=name)
+
+
+@pytest.mark.parametrize("books, table, sources", [
+    ([("book.xls", ["Sales"]), ("book.xlsx", ["Sales"])], "book_Sales", "'book.xls' (sheet 'Sales') and 'book.xlsx' (sheet 'Sales')"),
+    ([("a.xlsx", ["b_c"]), ("a_b.xlsx", ["c"])], "a_b_c", "'a.xlsx' (sheet 'b_c') and 'a_b.xlsx' (sheet 'c')"),
+    ([("book.xlsx", ["Sales 2024", "Sales_2024"])], "book_Sales_2024", "'book.xlsx' (sheet 'Sales 2024') and 'book.xlsx' (sheet 'Sales_2024')"),
+    ([("first.xlsx", ["Q1"]), ("book.xlsx", ["Q 1", "Q_1"])], "book_Q_1", "'book.xlsx' (sheet 'Q 1') and 'book.xlsx' (sheet 'Q_1')"),
+])
+def test_excelTablesThatWouldShareANameAreRefusedBeforeAnyIsStored(loader, books, table, sources):
+    files = [_workbook(name, {sheet: [1, 2] for sheet in sheets}) for name, sheets in books]
+
+    with pytest.raises(CustomException) as caught:
+        asyncio.run(loader.loadExcelData(PROJECT, files))
+
+    assert caught.value.statusCode == 409
+    assert caught.value.uiMessage == f"A table named '{table}' would come from both {sources}. Please rename one of them and upload again."
+    assert loader.bucket.uploads == {}
+    loader._acceptTableName.assert_not_called()
+
+
+def test_csvFilesThatWouldShareATableNameAreRefusedBeforeAnyIsStored(loader):
+    files = [_upload(b"amount\n1\n", "sales 2024.csv"), _upload(b"amount\n2\n", "sales_2024.csv")]
+
+    with pytest.raises(CustomException) as caught:
+        asyncio.run(loader.loadCsvData(PROJECT, files))
+
+    assert caught.value.statusCode == 409
+    assert caught.value.uiMessage == "A table named 'sales_2024' would come from both 'sales 2024.csv' and 'sales_2024.csv'. Please rename one of them and upload again."
+    assert loader.bucket.uploads == {}
+    loader._acceptTableName.assert_not_called()
+
+
+def test_pdfFilesThatWouldShareATableNameAreRefusedBeforeAnyIsRead(loader):
+    files = [_upload(b"x", "report v1.pdf"), _upload(b"x", "report_v1.pdf")]
+    extractor = mock.Mock(dpi=100)
+    extractor.extractPagesParallel = mock.AsyncMock(return_value=[{"table": mock.Mock(rows=[[1]])}])
+    extractor.planMerge.return_value = mock.Mock(groups=[mock.Mock(canonicalHeaders=["amount"], tableIndices=[0])])
+
+    with (
+        mock.patch("api.services.dataLoadService.fitz.open", return_value=mock.MagicMock()),
+        mock.patch("api.services.dataLoadService.PdfTableExtractor", return_value=extractor),
+        pytest.raises(CustomException) as caught,
+    ):
+        asyncio.run(loader.loadPdfData(PROJECT, files))
+
+    assert caught.value.statusCode == 409
+    assert caught.value.uiMessage == "A table named 'report_v1_table1' would come from both 'report v1.pdf' and 'report_v1.pdf'. Please rename one of them and upload again."
+    assert loader.bucket.uploads == {}
+    extractor.extractPagesParallel.assert_not_called()
+
+
+def test_workbooksWithDifferentTableNamesAreAllStored(loader):
+    files = [_workbook("book.xlsx", {"Sales": [1, 2], "Costs": [3]}), _workbook("other.xlsx", {"Sales": [4]})]
+
+    asyncio.run(loader.loadExcelData(PROJECT, files))
+
+    stored = {path: pd.read_parquet(io.BytesIO(data))["amount"].tolist() for path, data in loader.bucket.uploads.items()}
+    assert stored == {f"{PROJECT}/book_Sales.parquet": [1, 2], f"{PROJECT}/book_Costs.parquet": [3], f"{PROJECT}/other_Sales.parquet": [4]}
+
+
+def test_anUnsupportedFileInAnUploadIsRefusedBeforeAnyIsStored(loader):
+    with pytest.raises(CustomException) as caught:
+        asyncio.run(loader.loadExcelData(PROJECT, [_workbook("book.xlsx", {"Sales": [1]}), _upload(b"x", "book.docm")]))
 
     assert caught.value.statusCode == 415
     assert loader.bucket.uploads == {}

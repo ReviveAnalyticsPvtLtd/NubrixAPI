@@ -134,6 +134,22 @@ class DataLoadService:
         return [{**claim, "file_before_release": fileBeforeRelease} for claim in claims]
 
     @staticmethod
+    def _refuseSharedNames(tables: list[tuple[str, str]]) -> None:
+        """Refuse an upload in which two tables would get the same name, given each table's name and its source.
+
+        _acceptTableName misses this: metadata.json lists an upload's tables only after all of them are stored.
+        """
+        sources: dict[str, str] = {}
+        for tableName, source in tables:
+            if tableName in sources:
+                raise CustomException(
+                    ValueError(f"Table name '{tableName}' is used twice in one upload."),
+                    statusCode=409,
+                    uiMessage=f"A table named '{tableName}' would come from both {sources[tableName]} and {source}. Please rename one of them and upload again."
+                )
+            sources[tableName] = source
+
+    @staticmethod
     def _logMetadataFailure(kind: str, tableNames: list[str], error: Exception) -> None:
         """The tables are stored, so a failed metadata step is only logged; a busy sandbox is a warning, not a fault."""
         if isBusy(error):
@@ -233,6 +249,17 @@ class DataLoadService:
         delimiter = cls._detectCsvDelimiter(fileBytes)
         return pd.read_csv(io.BytesIO(fileBytes), sep=delimiter, parse_dates=True, keep_default_na=False, na_values=[""])
 
+    @classmethod
+    def _readExcelUpload(cls, fileName: str, fileBytes: bytes, rows: int | None = None) -> list[tuple[str, str, pd.DataFrame]]:
+        """Each sheet's table name, its source for messages, and its data."""
+        allSheetData = pd.read_excel(io.BytesIO(fileBytes), sheet_name=None, nrows=rows, parse_dates=True, keep_default_na=False, na_values=[""])
+        sanitizedBase = cls._sanitizeFileName(fileName)
+        tables = []
+        for sheetName, sheetData in allSheetData.items():
+            sanitizedSheet = re.sub(r"[^\w-]", "_", str(sheetName)).strip("_")
+            tables.append((f"{sanitizedBase}_{sanitizedSheet}", f"'{fileName}' (sheet '{sheetName}')", sheetData))
+        return tables
+
     async def loadCsvData(self, projectId: Annotated[str, Form()], files: list[UploadFile], userId: str | None = None) -> dict:
         """
         Load CSV files into project storage and generate metadata for the newly
@@ -241,6 +268,7 @@ class DataLoadService:
         Raises:
             CustomException:
                 400 - Missing projectId or files
+                409 - A table name already in the project, or used twice in the upload
                 415 - Unsupported file type
                 422 - Invalid CSV upload details
                 500 - CSV upload failed
@@ -261,6 +289,8 @@ class DataLoadService:
                         statusCode=415,
                         uiMessage="Unsupported file type. Upload CSV files only."
                     )
+            self._refuseSharedNames([(self._sanitizeFileName(file.filename), f"'{file.filename}'") for file in files])
+            for file in files:
                 sanitizedName = self._sanitizeFileName(file.filename)
                 fileBytes = await file.read()
                 claims = self._acceptTableName(projectId, sanitizedName)
@@ -298,6 +328,7 @@ class DataLoadService:
         Raises:
             CustomException:
                 400 - Missing projectId or files
+                409 - A table name already in the project, or used twice in the upload
                 415 - Unsupported file type
                 422 - Invalid Excel upload details
                 500 - Excel upload failed
@@ -318,11 +349,17 @@ class DataLoadService:
                         statusCode=415,
                         uiMessage="Unsupported file type. Upload Excel files only."
                     )
-                allSheetData = pd.read_excel(io.BytesIO(await file.read()), sheet_name=None, parse_dates=True, keep_default_na=False, na_values=[""])
-                sanitizedBase = self._sanitizeFileName(file.filename)
-                for sheetName, sheetData in allSheetData.items():
-                    sanitizedSheet = re.sub(r"[^\w-]", "_", str(sheetName)).strip("_")
-                    tableName = f"{sanitizedBase}_{sanitizedSheet}"
+            if len(files) > 1:
+                # Header rows only, one workbook at a time: an upload can be too large to hold every sheet in memory.
+                named = []
+                for file in files:
+                    named += [(tableName, source) for tableName, source, _ in self._readExcelUpload(file.filename, await file.read(), rows=0)]
+                    await file.seek(0)
+                self._refuseSharedNames(named)
+            for file in files:
+                sheets = self._readExcelUpload(file.filename, await file.read())
+                self._refuseSharedNames([(tableName, source) for tableName, source, _ in sheets])
+                for tableName, _, sheetData in sheets:
                     claims = self._acceptTableName(projectId, tableName)
                     self._writeTable(
                         projectId, tableName, claims,
@@ -359,6 +396,7 @@ class DataLoadService:
         Raises:
             CustomException:
                 400 - Missing projectId or files
+                409 - A table name already in the project, or used twice in the upload
                 415 - Unsupported file type
                 422 - No extractable tables found
                 500 - PDF upload failed
@@ -378,6 +416,9 @@ class DataLoadService:
                         statusCode=415,
                         uiMessage="Unsupported file type. Upload PDF files only."
                     )
+            # Checked on the first table, which every PDF has, before any page is sent to the model.
+            self._refuseSharedNames([(f"{self._sanitizeFileName(file.filename)}_table1", f"'{file.filename}'") for file in files])
+            for file in files:
                 fileBytes = await file.read()
                 baseName = self._sanitizeFileName(file.filename)
                 extractor = PdfTableExtractor(projectId=projectId, userId=userId)
