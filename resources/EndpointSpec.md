@@ -197,9 +197,11 @@ Send a password reset email.
 
 ### 1.8 `PATCH /api/latest/auth/resetPassword`
 
-Reset password with a reset token.
+Set a new password for the account that owns the reset token.
 
-**Request Body:**
+**Auth:** Required. `Authorization: Bearer <token>`, where the token is the `access_token` in the URL fragment the emailed reset link redirects to. It is a Supabase Auth token, not a session token from `/auth/login`.
+
+**Request Body:** `email` must be the token's account.
 ```json
 {
   "email": "user@example.com",
@@ -214,6 +216,8 @@ Reset password with a reset token.
   "message": "Password updated successfully!"
 }
 ```
+
+**Errors:** `401` when the token is missing, invalid or expired; `403` when it belongs to a different account than `email`. Nothing is changed.
 
 ---
 
@@ -2669,7 +2673,7 @@ All endpoints (except webhook) return errors in a flat shape:
 
 ## Authentication
 
-All endpoints (except `/auth/signUp`, `/auth/login`, `/auth/loginWithProvider`, `/auth/confirmMail/{userId}`, `/auth/initiatePasswordReset`, `/webhooks/razorpay`) require a valid JWT in the `Authorization: Bearer <token>` header.
+All endpoints (except `/auth/signUp`, `/auth/login`, `/auth/loginWithProvider`, `/auth/confirmMail/{userId}`, `/auth/initiatePasswordReset`, `/auth/resetPassword` (takes the reset link's token), `/webhooks/razorpay`) require a valid JWT in the `Authorization: Bearer <token>` header.
 
 JWT requirements:
 - Algorithm: HS256

@@ -14,6 +14,7 @@ from utils.logger import logger
 from api.services.authenticationService import authenticationService, DEFAULT_PROFILE_IMAGE
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import ORJSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from api.commons import verifyToken, verifyTokenWithExpiry, verifyUser, UserContext
 from api.models import (
     OnboardingDetails,
@@ -24,6 +25,8 @@ from api.models import (
 )
 
 router = APIRouter()
+# The reset link's token comes from Supabase Auth, so verifyToken, which checks our own sessions, cannot accept it.
+resetLinkSecurity = HTTPBearer(auto_error=False)
 
 @router.get("/verify")
 def verify(user: UserContext = Depends(verifyUser)):
@@ -170,18 +173,25 @@ async def initiatePasswordReset(emailId: str):
         raiseHttpException(e)    
 
 @router.patch("/resetPassword")
-async def resetPassword(newCredentials: NewCredentials):
+async def resetPassword(
+    newCredentials: NewCredentials,
+    credentials: HTTPAuthorizationCredentials | None = Depends(resetLinkSecurity),
+):
     """
-    Reset the user's password with new credentials.
+    Set a new password for the account that owns the emailed reset link's token.
 
     Args:
         newCredentials (NewCredentials): The new password and user email.
+        credentials: The reset link's access token, sent as a bearer token.
 
     Returns:
         ORJSONResponse: Success status and message, or error message.
     """
     try:
-        authenticationService.resetPassword(newCredentials = newCredentials)
+        authenticationService.resetPassword(
+            newCredentials = newCredentials,
+            token = credentials.credentials if credentials else None,
+        )
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "message": "Password updated successfully!"})
     except CustomException as e:
         raiseHttpException(e)
