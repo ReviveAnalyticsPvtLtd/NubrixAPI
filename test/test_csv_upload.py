@@ -1,6 +1,7 @@
 import asyncio
 import io
 import unittest
+import zipfile
 from types import SimpleNamespace
 from unittest import mock
 
@@ -98,6 +99,40 @@ def test_excelUploadStoresAMarkedTable(loader):
         asyncio.run(loader.loadExcelData(PROJECT, [_upload(b"x", "book.xlsx")]))
 
     _assertMarked(loader, "book_Q1")
+
+
+def _macroWorkbook() -> bytes:
+    """An .xlsm: openpyxl's .xlsx with the macro-enabled content type and a macro part, as Excel saves it."""
+    plain, macro = io.BytesIO(), io.BytesIO()
+    pd.DataFrame({"amount": [1, 2]}).to_excel(plain, sheet_name="Q1", index=False)
+    with zipfile.ZipFile(plain) as source, zipfile.ZipFile(macro, "w") as target:
+        for name in source.namelist():
+            part = source.read(name)
+            if name == "[Content_Types].xml":
+                part = part.replace(
+                    b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                    b"application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+                )
+                assert b"macroEnabled" in part
+            target.writestr(name, part)
+        target.writestr("xl/vbaProject.bin", b"macros")
+    return macro.getvalue()
+
+
+@pytest.mark.parametrize("name", ["book.xlsm", "BOOK.XLSM"])
+def test_macroWorkbookIsLoadedLikeAnyExcelFile(loader, name):
+    asyncio.run(loader.loadExcelData(PROJECT, [_upload(_macroWorkbook(), name)]))
+
+    stored = _assertMarked(loader, f"{name[:4]}_Q1")
+    assert pd.read_parquet(io.BytesIO(stored))["amount"].tolist() == [1, 2]
+
+
+def test_excelUploadStillRefusesOtherFileTypes(loader):
+    with pytest.raises(CustomException) as caught:
+        asyncio.run(loader.loadExcelData(PROJECT, [_upload(b"x", "book.docm")]))
+
+    assert caught.value.statusCode == 415
+    assert loader.bucket.uploads == {}
 
 
 def test_oversizedUploadIsRefusedWith413(loader, monkeypatch):

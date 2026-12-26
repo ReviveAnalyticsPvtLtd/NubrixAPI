@@ -312,7 +312,7 @@ class DataLoadService:
             from api.services.managementService import managementService
             loadedTableNames = []
             for file in files:
-                if not file.filename.lower().endswith((".xls", ".xlsx")):
+                if not file.filename.lower().endswith((".xls", ".xlsx", ".xlsm")):
                     raise CustomException(
                         ValueError("Invalid file type"),
                         statusCode=415,
