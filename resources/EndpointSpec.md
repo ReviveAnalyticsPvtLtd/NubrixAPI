@@ -567,7 +567,7 @@ Multipart form upload.
 | Field | Type | Required |
 |---|---|---|
 | `projectId` | str | Yes |
-| `files` | file[] (.xls, .xlsx) | Yes |
+| `files` | file[] (.xls, .xlsx, .xlsm) | Yes |
 
 **Response (200):**
 ```json
