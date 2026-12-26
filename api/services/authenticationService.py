@@ -33,6 +33,7 @@ from api.models import (
     SignUp
 )
 from jose import jwt
+from supabase import AuthApiError
 import datetime
 import hashlib
 import uuid
@@ -726,40 +727,52 @@ class AuthenticationService:
             logger.error(exception)
             raise exception
         
-    def resetPassword(self, newCredentials: NewCredentials) -> None:
+    def resetPassword(self, newCredentials: NewCredentials, token: str | None) -> None:
         """
-        Reset the user's password with new credentials.
+        Set a new password for the account that owns the emailed reset link's token.
 
         Args:
-            newCredentials (NewCredentials): The new password and user email.
+            newCredentials (NewCredentials): The new password and the account's email.
+            token (str | None): The Supabase Auth access token from the reset link.
 
         Raises:
-            CustomException: For any errors during password reset.
+            CustomException:
+                401 - Missing, invalid or expired token
+                403 - The token belongs to a different account than the email
+                500 - Password reset failure
         """
         try:
+            try:
+                # get_user reads the shared client's own session when it is given no token. A real token is ASCII.
+                account = self.client.auth.get_user(token).user if token and token.isascii() else None
+            except AuthApiError as e:
+                if e.status not in (401, 403):
+                    raise
+                account = None
+            if account is None:
+                raise CustomException(
+                    ValueError("Reset token missing or refused"),
+                    statusCode=401,
+                    uiMessage="This password reset link is invalid or has expired. Please request a new one."
+                )
+            if account.email != newCredentials.email:
+                raise CustomException(
+                    ValueError("Reset token and email name different accounts"),
+                    statusCode=403,
+                    uiMessage="This password reset link belongs to a different account."
+                )
             passwordString = newCredentials.newPassword + os.environ["SECRET_KEY"]
             hashedPassword = hashlib.md5(passwordString.encode("utf-8")).hexdigest()
-            allUsers = list()
-            page = 1
-            while True:
-                response = self.client.auth.admin.list_users(page = page, per_page = 1000)
-                if response == []:
-                    break
-                else:
-                    allUsers.extend(response)
-                    page += 1
-            filteredResult = list(filter(lambda x: True if x.email == newCredentials.email else False, allUsers))[0]
-            response = self.client.auth.admin.update_user_by_id(
-                filteredResult.id,
-                {"password": hashedPassword}
-            )
-            response = self.client.table("Users").update({"password": hashedPassword}).eq("email", newCredentials.email).execute()
-            return
+            # Supabase Auth last: its update ends the link's session, so a reset that fails earlier can be retried with the same link.
+            self.client.table("Users").update({"password": hashedPassword}).eq("email", account.email).execute()
+            self.client.auth.admin.update_user_by_id(account.id, {"password": hashedPassword})
+        except CustomException:
+            raise
         except Exception as e:
             exception = CustomException(e)
             logger.error(exception)
             raise exception
-    
+
     def logout(self, token: str) -> None:
         """
         Log out a user by deleting their session.
