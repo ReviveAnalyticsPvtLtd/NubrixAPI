@@ -45,7 +45,6 @@ class LoginWithProvider(BaseModel):
 class OnboardingDetails(BaseModel):
     usage: str
     fullName: str
-    email: str
     role: str
     companyName: str
     industryType: str

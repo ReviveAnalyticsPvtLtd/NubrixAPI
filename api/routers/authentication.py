@@ -138,19 +138,19 @@ async def loginWithProvider(loginDetails: LoginWithProvider):
 
     
 @router.post("/onboarding")
-async def onboarding(onboardingDetails: OnboardingDetails, credentials = Depends(verifyToken)):
+async def onboarding(onboardingDetails: OnboardingDetails, user: UserContext = Depends(verifyUser)):
     """
-    Update user onboarding details in the database. Requires authentication.
+    Save the signed-in user's onboarding details. Requires authentication.
 
     Args:
         onboardingDetails (OnboardingDetails): The user's onboarding information.
-        credentials: Authorization credentials (injected by FastAPI).
+        user: The signed-in user (injected by FastAPI).
 
     Returns:
         ORJSONResponse: Success status and message, or error message.
     """
     try:
-        authenticationService.onboarding(onboardingDetails = onboardingDetails)
+        authenticationService.onboarding(onboardingDetails = onboardingDetails, userId = user.userId)
         return ORJSONResponse(status_code = 200, content = {"status": "SUCCESS", "message": "User onboarded successfully."})        
     except CustomException as e:
         raiseHttpException(e)

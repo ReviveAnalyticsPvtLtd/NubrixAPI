@@ -149,16 +149,15 @@ Authenticate or register via OAuth provider (Google, Azure AD).
 
 ### 1.6 `POST /api/latest/auth/onboarding`
 
-Update onboarding details (requires auth).
+Save the signed-in user's onboarding details. An `email` in the body is ignored.
 
-**Auth:** Required (`verifyToken`)
+**Auth:** Required (`verifyUser`)
 
 **Request Body:**
 ```json
 {
   "usage": "Business Intelligence",
   "fullName": "Jane Doe",
-  "email": "jane@example.com",
   "role": "Data Analyst",
   "companyName": "Acme Corp",
   "industryType": "E-commerce",
