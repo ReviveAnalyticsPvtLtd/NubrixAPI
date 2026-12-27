@@ -12,7 +12,9 @@ __all__ = ["router"]
 from utils.exceptionHandler import CustomException, raiseHttpException
 from utils.logger import logger
 from api.services.authenticationService import authenticationService, DEFAULT_PROFILE_IMAGE
-from fastapi import APIRouter, Depends, HTTPException
+from api.services.providerIdToken import confirmProviderSignIn
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import ORJSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from api.commons import verifyToken, verifyTokenWithExpiry, verifyUser, UserContext
@@ -120,17 +122,24 @@ async def login(loginDetails: Login):
         raiseHttpException(e)
     
 @router.post("/loginWithProvider")
-async def loginWithProvider(loginDetails: LoginWithProvider):
+async def loginWithProvider(loginDetails: LoginWithProvider, userAgent: str = Header(default="", alias="User-Agent")):
     """
     Authenticate or register a user using a third-party provider.
 
     Args:
-        loginDetails (LoginWithProvider): The provider's login details.
+        loginDetails (LoginWithProvider): The provider's login details. With an ID token, the account comes from the token.
+        userAgent (str): Tells the mobile app from the website in the log.
 
     Returns:
         ORJSONResponse: Authentication status, user info, and access token, or error message.
     """
     try:
+        if loginDetails.idToken is None:
+            logger.info("Provider sign-in without an ID token: provider={}, client={}",
+                        loginDetails.provider.value, "app" if userAgent.startswith("NubrixAI/") else "web")
+        else:
+            # In a thread: it may fetch the provider's keys, and a slow answer must not hold up every other request.
+            loginDetails = await run_in_threadpool(confirmProviderSignIn, loginDetails)
         response = authenticationService.loginWithProvider(loginDetails=loginDetails)
         return ORJSONResponse(status_code=200, content=response)
     except CustomException as e:

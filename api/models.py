@@ -41,6 +41,7 @@ class LoginWithProvider(BaseModel):
     provider: ProviderEnum
     sub: str
     profileImage: str | None = None
+    idToken: str | None = None
 
 class OnboardingDetails(BaseModel):
     usage: str
