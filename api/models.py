@@ -41,11 +41,11 @@ class LoginWithProvider(BaseModel):
     provider: ProviderEnum
     sub: str
     profileImage: str | None = None
+    idToken: str | None = None
 
 class OnboardingDetails(BaseModel):
     usage: str
     fullName: str
-    email: str
     role: str
     companyName: str
     industryType: str

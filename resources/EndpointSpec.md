@@ -131,9 +131,18 @@ Authenticate or register via OAuth provider (Google, Azure AD).
   "email": "user@example.com",
   "provider": "google",
   "sub": "google-oauth-sub-id",
-  "profileImage": "https://..."  // optional
+  "profileImage": "https://...", // optional
+  "idToken": "eyJ..."            // optional: the ID token from Google or Microsoft
 }
 ```
+
+With `idToken`, the account is the one named in the token. Needs `GOOGLE_CLIENT_IDS` for Google, and `MICROSOFT_CLIENT_IDS` and `MICROSOFT_TENANT_ID` for Microsoft.
+
+| Status | When |
+|---|---|
+| `401` | The token is not valid for this app |
+| `403` | `email` is not the token's email |
+| `503` | The token cannot be checked right now (retry later) |
 
 **Response (200):**
 ```json
@@ -149,16 +158,15 @@ Authenticate or register via OAuth provider (Google, Azure AD).
 
 ### 1.6 `POST /api/latest/auth/onboarding`
 
-Update onboarding details (requires auth).
+Save the signed-in user's onboarding details. An `email` in the body is ignored.
 
-**Auth:** Required (`verifyToken`)
+**Auth:** Required (`verifyUser`)
 
 **Request Body:**
 ```json
 {
   "usage": "Business Intelligence",
   "fullName": "Jane Doe",
-  "email": "jane@example.com",
   "role": "Data Analyst",
   "companyName": "Acme Corp",
   "industryType": "E-commerce",

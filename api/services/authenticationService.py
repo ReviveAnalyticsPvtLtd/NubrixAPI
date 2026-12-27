@@ -674,12 +674,13 @@ class AuthenticationService:
             logger.error(exception)
             raise exception
         
-    def onboarding(self, onboardingDetails = OnboardingDetails) -> None:
+    def onboarding(self, onboardingDetails: OnboardingDetails, userId: str) -> None:
         """
-        Update user onboarding details in the database.
+        Update a user's onboarding details in the database.
 
         Args:
             onboardingDetails (OnboardingDetails): The user's onboarding information.
+            userId (str): The signed-in user.
 
         Raises:
             CustomException: For any errors during onboarding update.
@@ -697,7 +698,7 @@ class AuthenticationService:
                 "goals": onboardingDetails.goals,
                 "source": onboardingDetails.source
             }
-            response = self.client.table("Users").update(dataToUpdate).eq("email", onboardingDetails.email).execute()
+            response = self.client.table("Users").update(dataToUpdate).eq("userId", userId).execute()
             return 
         except Exception as e:
             exception = CustomException(e)
