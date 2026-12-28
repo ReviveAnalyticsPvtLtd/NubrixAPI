@@ -13,7 +13,9 @@ import logging
 import os
 from unittest.mock import patch
 
-with patch('logtail.LogtailHandler', return_value=logging.NullHandler()) as handler:
+stub = logging.NullHandler()
+stub.uploader = None
+with patch('logtail.LogtailHandler', return_value=stub) as handler:
     import utils.logger
 
     token = os.environ['LOGTAIL_TOKEN']

@@ -22,6 +22,9 @@ __all__ = ["logger"]
 
 from logtail import LogtailHandler
 from loguru import logger
+import threading
+import requests
+import queue
 import sys
 import os
 
@@ -40,6 +43,29 @@ def _notQuiet(record) -> bool:
     return not record["extra"].get("quiet")
 
 
+def _keepForksSafe(handler: LogtailHandler) -> None:
+    """Make a fork wait for an upload in progress, and give the new process its own empty queue and connection.
+
+    Any lock the upload thread holds when the process is copied (an import, a name lookup) stays locked for good in
+    the copy. Celery's workers are forked about when the first upload starts, and froze at their first request or
+    database connection.
+    """
+    uploadLock = threading.Lock()
+    uploader = handler.uploader
+
+    def upload(frame):
+        with uploadLock:
+            return uploader(frame)
+
+    def resetInChild():
+        handler.pipe = queue.Queue(maxsize=handler.buffer_capacity)
+        uploader.session = requests.Session()
+        uploadLock.release()
+
+    handler.uploader = upload
+    os.register_at_fork(before=uploadLock.acquire, after_in_parent=uploadLock.release, after_in_child=resetInChild)
+
+
 _logtail_host = os.environ.get("LOGTAIL_HOST")
 # without a token the shipper would still try to send, and retry, so nothing is shipped then
 if os.environ.get("LOGTAIL_TOKEN"):
@@ -47,6 +73,8 @@ if os.environ.get("LOGTAIL_TOKEN"):
         source_token = os.environ.get("LOGTAIL_TOKEN"),
         **( {"host": _logtail_host} if _logtail_host else {} )
     )
+    if hasattr(os, "register_at_fork"):  # not on Windows, which can't fork
+        _keepForksSafe(logtailHandler)
     logger.add(
         logtailHandler,
         level="INFO",
