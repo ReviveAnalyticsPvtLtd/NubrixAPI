@@ -22,9 +22,11 @@ __all__ = ["logger"]
 
 from logtail import LogtailHandler
 from loguru import logger
+import concurrent.futures.thread  # noqa: F401  before `_keepForksSafe`, so a waiting fork doesn't hold up `asyncio.to_thread`
 import threading
 import requests
 import queue
+import time
 import sys
 import os
 
@@ -48,22 +50,37 @@ def _keepForksSafe(handler: LogtailHandler) -> None:
 
     Any lock the upload thread holds when the process is copied (an import, a name lookup) stays locked for good in
     the copy. Celery's workers are forked about when the first upload starts, and froze at their first request or
-    database connection.
+    database connection. Those locks are taken as an upload starts. One that is still running after 5 seconds is
+    waiting for the log service, and the app must not wait for that.
     """
     uploadLock = threading.Lock()
     uploader = handler.uploader
+    uploadStarted = 0
+    fork = threading.local()
 
     def upload(frame):
+        nonlocal uploadStarted
+        uploadStarted = time.monotonic()
         with uploadLock:
             return uploader(frame)
 
+    def waitForUpload():
+        fork.hasLock = False  # stays so if a signal handler raises during the wait
+        # never 0: another thread's fork may have the lock for a moment
+        fork.hasLock = uploadLock.acquire(timeout=max(.1, uploadStarted + 5 - time.monotonic()))
+
+    def releaseInParent():
+        if fork.hasLock:
+            uploadLock.release()
+
     def resetInChild():
+        nonlocal uploadLock
+        uploadLock = threading.Lock()
         handler.pipe = queue.Queue(maxsize=handler.buffer_capacity)
         uploader.session = requests.Session()
-        uploadLock.release()
 
     handler.uploader = upload
-    os.register_at_fork(before=uploadLock.acquire, after_in_parent=uploadLock.release, after_in_child=resetInChild)
+    os.register_at_fork(before=waitForUpload, after_in_parent=releaseInParent, after_in_child=resetInChild)
 
 
 _logtail_host = os.environ.get("LOGTAIL_HOST")
