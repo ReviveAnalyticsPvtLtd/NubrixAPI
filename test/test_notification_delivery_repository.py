@@ -272,6 +272,7 @@ def test_advanceReconciliationNeverChangesDispatchTimestamp():
         "PROVIDER_DEFERRED",
         "2026-09-17T01:05:00+00:00",
         "delivery-1",
+        "PROVIDER_DEFERRED",
     )
 
 

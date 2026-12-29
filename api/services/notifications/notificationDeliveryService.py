@@ -28,6 +28,8 @@ from utils.logger import logger
 _RETRY_DELAYS_SECONDS = (300, 1800, 7200, 21600, 43200)
 # Lookups come 30 minutes after a send; a little less here, so a clock difference doesn't add another wait.
 _LOST_AFTER = datetime.timedelta(minutes=25)
+# The lookup covers three calendar days, today included. An older email may have left and not show up.
+_LOOKUP_COVERS = datetime.timedelta(days=2)
 _BLOCKING_ERROR_CODES = {
     "INVALID_RECIPIENT",
     "INVALID_RECIPIENT_NAME",
@@ -156,8 +158,8 @@ class NotificationDeliveryService:
         if (delivery.get('notification_type') != 'trial_expiry_warning'
                 and delivery.get('last_error_code') == 'AMBIGUOUS_SEND'):
             submittedAt = parseUtc(delivery.get('submission_started_at'))
-            if submittedAt is not None and now - submittedAt >= _LOST_AFTER:
-                # The provider has no trace of it, so it never left. This code clears the submission,
+            if submittedAt is not None and _LOST_AFTER <= now - submittedAt <= _LOOKUP_COVERS:
+                # The provider has no trace of it, so we take it as never sent. This code clears the submission,
                 # and the next claim sends it through every normal check.
                 self._scheduleRetry(delivery,workerId,'SEND_NOT_FOUND',now,None)
                 summary['retryScheduled'] += 1

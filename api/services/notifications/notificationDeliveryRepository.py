@@ -478,8 +478,10 @@ class NotificationDeliveryRepository:
                 next_reconcile_at = %s,
                 updated_at = now()
             where id = %s and status in ('ACCEPTED', 'RETRY_PENDING')
+              -- A late lookup must not take back an email that dispatch has just released.
+              and (%s is distinct from 'AMBIGUOUS_SEND' or last_error_code = 'AMBIGUOUS_SEND')
             """,
-            (providerStatus, errorCode, nextReconcileAt, deliveryId),
+            (providerStatus, errorCode, nextReconcileAt, deliveryId, errorCode),
         )
 
     def cancelAndScrubUser(self, userId: str) -> int:

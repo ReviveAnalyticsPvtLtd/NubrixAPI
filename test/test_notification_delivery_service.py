@@ -360,6 +360,15 @@ def test_aBillingEmailInterruptedMinutesAgoWaitsForItsTrace():
     assert sender.payloads == [] and summary["ambiguous"] == 1
 
 
+def test_aBillingEmailOlderThanTheLookupWindowIsNotSentAgain():
+    # The lookup covers three calendar days, so an email that did leave could be missing from it.
+    repository, sender = FakeRepository([_interruptedReceipt(minutesAgo=49 * 60)]), FakeEmailSender([])
+
+    _service(repository, sender, brevoClient=FakeBrevoClient()).dispatchBatch("worker-a")
+
+    assert repository.retries[0][2] == "AMBIGUOUS_SEND" and sender.payloads == []
+
+
 def test_aFailedTraceLookupNeverReleasesABillingEmail():
     class Down(FakeBrevoClient):
         def findByTag(self, tag):

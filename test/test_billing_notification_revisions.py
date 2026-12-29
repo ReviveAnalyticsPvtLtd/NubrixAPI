@@ -54,6 +54,18 @@ def test_accepted_or_ambiguous_milestone_is_immutable(deliveries,status,error,su
     assert row['payload_version'] == 1
 
 
+@pytest.mark.parametrize('error', ['SEND_NOT_FOUND', 'AMBIGUOUS_SEND'])
+def test_a_late_lookup_cannot_take_back_a_released_email(deliveries, error):
+    repo, path = deliveries
+    enqueue(repo, 'original')
+    with sqlTransaction(path) as db:
+        db.execute("UPDATE notification_deliveries SET status='RETRY_PENDING',last_error_code=?", (error,))
+    changed = repo.advanceReconciliation('delivery-one', 'ambiguous_search', NOW.isoformat(), 'AMBIGUOUS_SEND')
+    with sqlTransaction(path) as db:
+        assert db.execute('SELECT last_error_code FROM notification_deliveries').fetchone()[0] == error
+    assert changed is (error == 'AMBIGUOUS_SEND')
+
+
 def test_resume_reenables_eligible_undelivered_milestone(deliveries):
     repo, path = deliveries
     enqueue(repo, 'void')
