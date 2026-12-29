@@ -51,14 +51,35 @@ def test_messageLookupUsesReadOnlyEventEndpointWithoutRecipientFilter():
     assert "email" not in kwargs["params"]
 
 
-def test_tagLookupUsesSerializedTagArray():
+def test_tagLookupSendsThePlainTag():
+    # A JSON list, as the reference suggests, matches no event at all.
     client, requestGet = _client([])
 
     assert client.findByTag("nubrix_delivery:delivery-1") is None
 
-    assert requestGet.calls[0][1]["params"]["tags"] == (
-        '["nubrix_delivery:delivery-1"]'
-    )
+    assert requestGet.calls[0][1]["params"]["tags"] == "nubrix_delivery:delivery-1"
+
+
+def _event(name, date):
+    return {"event": name, "messageId": "message-1", "date": date}
+
+
+def test_anEmailStillOnItsWayIsFound():
+    client, _requestGet = _client([_event("requests", "2026-09-17T01:02:00Z")])
+
+    event = client.findByTag("nubrix_delivery:delivery-1")
+
+    assert (event.messageId, event.terminalStatus, event.errorCode) == ("message-1", None, None)
+
+
+def test_anOutcomeWinsOverTheRequestEvenWithAnEarlierTime():
+    # outcomes are dated in whole seconds, requests in milliseconds
+    client, _requestGet = _client([
+        _event("requests", "2026-09-17T01:02:00.721Z"),
+        _event("delivered", "2026-09-17T01:02:00.000Z"),
+    ])
+
+    assert client.findByTag("nubrix_delivery:delivery-1").terminalStatus == "DELIVERED"
 
 
 def test_terminalAndDeferredEventsAreNormalizedWithoutRawReasons():

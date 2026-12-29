@@ -4,7 +4,6 @@ __all__ = ["BrevoEventClient", "ProviderEvent"]
 
 
 import datetime
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -38,6 +37,7 @@ _EVENT_OUTCOMES = {
     "soft_bounces": (None, "SOFT_BOUNCE"),
     "softbounces": (None, "SOFT_BOUNCE"),
     "deferred": (None, "PROVIDER_DEFERRED"),
+    "requests": (None, None),
 }
 
 
@@ -67,7 +67,8 @@ class BrevoEventClient:
 
     def findByTag(self, trackingTag: str) -> ProviderEvent | None:
         return self._newestEvent({
-            "tags": json.dumps([trackingTag], separators=(",", ":")),
+            # Only the plain tag works: the "serialized array" of the API reference matches no event.
+            "tags": trackingTag,
             "limit": 50,
             "sort": "desc",
             "days": 3,
@@ -79,7 +80,8 @@ class BrevoEventClient:
         normalized = [event for event in normalized if event is not None]
         if not normalized:
             return None
-        return max(normalized, key=lambda event: self._timestamp(event.occurredAt))
+        # Outcomes are dated in whole seconds, so one can look older than its own request.
+        return max(normalized, key=lambda event: (event.providerStatus != "requests", self._timestamp(event.occurredAt)))
 
     def _request(self, parameters: dict) -> list[dict]:
         if not self.apiKey:
