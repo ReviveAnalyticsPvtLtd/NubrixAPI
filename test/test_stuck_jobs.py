@@ -9,9 +9,9 @@ from kombu.utils.imports import symbol_by_name
 from nubrix.triggers.celery import celeryApp
 from utils import slackAlert
 
-# Seconds. The main queue's jobs take seconds. 150 pages can take an hour to read. An import that wrote nothing for
-# six hours is already reported as failed (importJobs._LOCK_SECONDS).
-LIMITS = {"celery": 900, "celery-scans": 7200, "celery-imports": 21600}
+# Seconds. Fifty emails that each time out take about 17 minutes. 150 pages can take an hour to read. An import batch
+# loads at most eight tables, and an import whose lock ran out after six hours is reported as failed.
+LIMITS = {"celery": 1800, "celery-scans": 7200, "celery-imports": 21600}
 
 
 def test_every_worker_stops_a_job_that_hangs():
@@ -38,7 +38,7 @@ def test_a_stopped_job_is_reported_to_slack(monkeypatch, soft, posts):
         content_type="application/json", content_encoding="utf-8",
     )
 
-    symbol_by_name(task.Request)(message, app=celeryApp, task=task).on_timeout(soft, 900)
+    symbol_by_name(task.Request)(message, app=celeryApp, task=task).on_timeout(soft, 1800)
 
     assert len(posted) == posts
-    assert all("NubrixAI.paymentOperations" in text and "15 minutes" in text for text in posted)
+    assert all("NubrixAI.paymentOperations" in text and "30 minutes" in text for text in posted)
