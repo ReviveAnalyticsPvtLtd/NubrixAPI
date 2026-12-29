@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from api.services.notifications.brevoEmailSender import EmailSendResult
 from api.services.notifications.notificationDeliveryService import (
@@ -325,6 +325,60 @@ def test_ambiguousFailurePollsBeforeThirtyMinuteResend():
         "2026-09-17T01:30:00+00:00",
         "2026-09-17T01:05:00+00:00",
     )
+
+
+def _interruptedReceipt(minutesAgo, **overrides):
+    return _delivery(
+        notification_type="payment_receipt",
+        last_error_code="AMBIGUOUS_SEND",
+        attempt_count=3,
+        submission_started_at=NOW - timedelta(minutes=minutesAgo),
+        **overrides,
+    )
+
+
+def test_aBillingEmailTheProviderNeverGotIsReleasedToBeSentAgain():
+    delivery = _interruptedReceipt(minutesAgo=36)
+    repository, sender, ledger = FakeRepository([delivery]), FakeEmailSender([]), FakeLedger()
+    brevo = FakeBrevoClient()
+
+    summary = _service(repository, sender, brevoClient=brevo, ledger=ledger).dispatchBatch("worker-a")
+
+    # Any code but AMBIGUOUS_SEND clears the submission, so the next claim sends it through every normal check.
+    assert repository.retries == [(delivery["id"], "worker-a", "SEND_NOT_FOUND", NOW.isoformat(), None)]
+    assert brevo.tagCalls == [f"nubrix_delivery:{delivery['id']}"]
+    assert sender.payloads == [] and summary["retryScheduled"] == 1
+    assert ledger.events[-1]["metadata"]["errorCode"] == "SEND_NOT_FOUND"
+
+
+def test_aBillingEmailInterruptedMinutesAgoWaitsForItsTrace():
+    repository, sender = FakeRepository([_interruptedReceipt(minutesAgo=6)]), FakeEmailSender([])
+
+    summary = _service(repository, sender, brevoClient=FakeBrevoClient()).dispatchBatch("worker-a")
+
+    assert repository.retries[0][2] == "AMBIGUOUS_SEND"
+    assert sender.payloads == [] and summary["ambiguous"] == 1
+
+
+def test_aBillingEmailOlderThanTheLookupWindowIsNotSentAgain():
+    # The lookup covers three calendar days, so an email that did leave could be missing from it.
+    repository, sender = FakeRepository([_interruptedReceipt(minutesAgo=49 * 60)]), FakeEmailSender([])
+
+    _service(repository, sender, brevoClient=FakeBrevoClient()).dispatchBatch("worker-a")
+
+    assert repository.retries[0][2] == "AMBIGUOUS_SEND" and sender.payloads == []
+
+
+def test_aFailedTraceLookupNeverReleasesABillingEmail():
+    class Down(FakeBrevoClient):
+        def findByTag(self, tag):
+            raise RuntimeError("BREVO_EVENT_API_FAILED")
+
+    repository, sender = FakeRepository([_interruptedReceipt(minutesAgo=36)]), FakeEmailSender([])
+
+    _service(repository, sender, brevoClient=Down()).dispatchBatch("worker-a")
+
+    assert repository.retries[0][2] == "AMBIGUOUS_SEND" and sender.payloads == []
 
 
 def test_missingUserCancelsWithoutCallingEmailSender():
