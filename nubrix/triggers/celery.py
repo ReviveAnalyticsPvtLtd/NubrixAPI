@@ -46,6 +46,7 @@ _redisUrl = f'redis://default:{os.environ.get("REDIS_PASSWORD")}@{os.environ.get
 
 celeryApp = Celery(APP_NAME, broker=_redisUrl, backend=_redisUrl)
 celeryApp.conf.update(REDIS_TIMEOUT_SETTINGS)
+celeryApp.Task.Request = "nubrix.triggers.stoppedJobAlert:AlertingRequest"
 
 
 @setup_logging.connect
