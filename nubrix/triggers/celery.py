@@ -33,12 +33,14 @@ from nubrix.triggers.tasks.databaseImportTask import (
     IMPORT_TASK_OPTIONS,
     importBatch,
 )
-from nubrix.triggers.tasks import scanBatchTask
+from nubrix.triggers.tasks import alertReminderTask, scanBatchTask
 from nubrix.triggers.redisTimeouts import REDIS_TIMEOUT_SETTINGS
 from celery.schedules import crontab
-from celery.signals import setup_logging
+from celery.signals import setup_logging, task_success
 from celery import Celery
+from nubrix.triggers.stoppedJobAlert import ALERT_PREFIX
 from utils.logStreams import routeRootLogger
+from utils.slackAlert import resolveSlackAlert
 import os
 
 APP_NAME = "NubrixAI"
@@ -53,6 +55,11 @@ celeryApp.Task.Request = "nubrix.triggers.stoppedJobAlert:AlertingRequest"
 def _logBelowErrorToStdout(loglevel, format, **_):
     """Celery logs to stderr by default, which Railway tags as an error even for INFO."""
     routeRootLogger(loglevel, format)
+
+
+@task_success.connect
+def _resolveStoppedJobAlert(sender, **_):
+    resolveSlackAlert(f"{ALERT_PREFIX}{sender.name}")
 
 
 @celeryApp.task(name=f"{APP_NAME}.generateForecasts")
@@ -152,6 +159,11 @@ def runScanBatchWatchdog():
 def runScanBatchMaintenance():
     return scanBatchTask.maintain()
 
+# The limit keeps a test call that never answers from holding a worker of the main queue.
+@celeryApp.task(name=f"{APP_NAME}.alertReminders", soft_time_limit=60)
+def runAlertReminders():
+    alertReminderTask.remind()
+
 # Imports and scans have their own worker programs (supervisord `celery-imports`, `celery-scans`), so they never
 # hold the default queue's workers, and a scan never waits behind an hours-long import.
 celeryApp.conf.task_routes = {
@@ -178,6 +190,7 @@ celeryApp.conf.beat_schedule = {
     "notification-dispatch-every-minute": {"task": f"{APP_NAME}.notificationDispatch", "schedule": crontab(minute="*")},
     "notification-reconciliation-every-5min": {"task": f"{APP_NAME}.notificationReconciliation", "schedule": crontab(minute="*/5")},
     "notification-cleanup-daily": {"task": f"{APP_NAME}.notificationCleanup", "schedule": crontab(minute=0, hour=4)},
+    "alert-reminders-every-5min": {"task": f"{APP_NAME}.alertReminders", "schedule": crontab(minute="*/5")},
     "scan-batch-watchdog-every-2min": {"task": scanBatchTask.WATCHDOG_TASK, "schedule": crontab(minute="*/2")},
     "scan-batch-maintenance-daily": {"task": scanBatchTask.MAINTENANCE_TASK, "schedule": crontab(minute=30, hour=4)},
 }

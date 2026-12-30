@@ -15,10 +15,16 @@ __all__ = ["BillingMetricsTask"]
 
 
 from utils.logger import logger
-from utils.slackAlert import postSlackAlert
+from utils.slackAlert import EMAILS, JOBS, PAYMENTS, AlertArea, openSlackAlerts, postSlackAlert, resolveSlackAlert
 
-# A HIGH alert that stays true reposts every 6 hours as a reminder.
-SLACK_REPEAT_SECONDS = 6 * 3600
+_PREFIX = "billing:"
+
+
+def _area(alertType: str) -> AlertArea:
+    """The service checks more than payments, and an alert has to say which part is failing."""
+    if alertType.startswith("notification_"):
+        return EMAILS
+    return JOBS if alertType == "expiry_sweep_stale" else PAYMENTS
 
 
 class BillingMetricsTask:
@@ -48,11 +54,15 @@ class BillingMetricsTask:
             for alert in alerts:
                 if alert["severity"] == "HIGH":
                     postSlackAlert(
-                        f"billing:{alert['alertType']}",
-                        f":rotating_light: Billing alert `{alert['alertType']}`: {alert['message']}. "
-                        "Details in billing_events and the Railway logs.",
-                        SLACK_REPEAT_SECONDS,
+                        f"{_PREFIX}{alert['alertType']}",
+                        _area(alert["alertType"]),
+                        f"{alert['message']} (`{alert['alertType']}`). Details in billing_events and the Railway logs.",
                     )
+            # Down to MEDIUM is better, not resolved.
+            seen = {f"{_PREFIX}{alert['alertType']}" for alert in alerts}
+            for name in openSlackAlerts():
+                if name.startswith(_PREFIX) and name not in seen:
+                    resolveSlackAlert(name)
 
             logger.info(
                 f"Billing metrics task completed — "
@@ -66,9 +76,9 @@ class BillingMetricsTask:
         except Exception as e:
             logger.error(f"Billing metrics task failed: {e}")
             postSlackAlert(
-                "billing:metricsTaskFailed",
-                f":warning: The billing metrics task failed ({type(e).__name__}), so billing alerts are not "
-                "being checked. Details in the Railway logs.",
-                SLACK_REPEAT_SECONDS,
+                f"{_PREFIX}metricsTaskFailed",
+                JOBS,
+                f"The billing metrics task failed ({type(e).__name__}), so payments, emails and the expiry sweep are "
+                "not being checked. Details in the Railway logs.",
             )
             return {"error": str(e), "alertsTriggered": 0}
