@@ -516,10 +516,15 @@ class NotificationDeliveryRepository:
                         count(*) filter (
                             where status = 'SENDING' and lease_expires_at <= %s
                         )::integer as "expiredLeases",
-                        count(*) filter (where status = 'DELIVERED')::integer
-                            as "delivered",
+                        -- Recent outcomes only: over all kept rows, one old failure keeps the rate up for weeks
+                        -- and a new burst barely moves it.
+                        count(*) filter (
+                            where status = 'DELIVERED'
+                              and terminal_at > %s::timestamptz - interval '24 hours'
+                        )::integer as "delivered",
                         count(*) filter (
                             where status in ('BOUNCED', 'BLOCKED', 'FAILED')
+                              and terminal_at > %s::timestamptz - interval '24 hours'
                         )::integer as "terminalFailures",
                         coalesce(max(
                             extract(epoch from (%s::timestamptz - created_at)) / 60
@@ -536,7 +541,7 @@ class NotificationDeliveryRepository:
                         )::integer as "unbridgedBillingIntents"
                     from public.notification_deliveries
                     """,
-                    (now, now, now, _BILLING_INTENT_EVENT),
+                    (now, now, now, now, now, _BILLING_INTENT_EVENT),
                 )
                 row = cursor.fetchone()
                 return dict(row) if row is not None else {}
