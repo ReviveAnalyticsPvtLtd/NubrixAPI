@@ -144,6 +144,11 @@ def runProcessScanBatch(self, batchId: str):
 def runScanBatchKpis(projectId: str, userId: str):
     scanBatchTask.generateKpis(projectId, userId)
 
+# no acks_late: a page that crashes the worker must not come back for ever
+@celeryApp.task(name=scanBatchTask.REVIEW_TASK, ignore_result=True)
+def runReviewScanBatch(batchId: str):
+    scanBatchTask.reviewBatch(batchId)
+
 @celeryApp.task(name=scanBatchTask.WATCHDOG_TASK)
 def runScanBatchWatchdog():
     return scanBatchTask.watch(celeryApp)
@@ -153,11 +158,13 @@ def runScanBatchMaintenance():
     return scanBatchTask.maintain()
 
 # Imports and scans have their own worker programs (supervisord `celery-imports`, `celery-scans`), so they never
-# hold the default queue's workers, and a scan never waits behind an hours-long import.
+# hold the default queue's workers, and a scan never waits behind an hours-long import. The reviews of finished scans
+# have a third (`celery-reviews`), so they never hold a place that a scan needs.
 celeryApp.conf.task_routes = {
     IMPORT_BATCH_TASK: {"queue": "imports"},
     scanBatchTask.PROCESS_TASK: {"queue": scanBatchTask.SCAN_QUEUE},
     scanBatchTask.KPI_TASK: {"queue": scanBatchTask.SCAN_QUEUE},
+    scanBatchTask.REVIEW_TASK: {"queue": scanBatchTask.REVIEW_QUEUE},
 }
 
 

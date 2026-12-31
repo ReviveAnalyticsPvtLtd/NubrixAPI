@@ -1,15 +1,19 @@
 """Reading a batch, the watchdog, retention and KPIs after a confirm (handoff rev 2, §3.3, §5, §6)."""
 import asyncio
 import base64
+import configparser
+import copy
 from datetime import timedelta
+import re
 import time
 from unittest.mock import Mock
 
 import pytest
 from celery.exceptions import Retry
+from loguru import logger
 
 from api.services import scanDrafts
-from api.services.scanDrafts import MOSTLY_UNREAD, placeholderText
+from api.services.scanDrafts import MOSTLY_UNREAD, buildDraft, placeholderText
 from nubrix.components.handwrittenTableExtractor import PageUnreadable, ReadingServiceDown
 from nubrix.triggers.tasks import scanBatchTask
 from test.scanFakes import FakeStore, now
@@ -24,8 +28,23 @@ class FakeExtractor:
         self.answers = answers
         self.calls = []
 
+    @staticmethod
+    def _index(b64Image):
+        return int(base64.b64decode(b64Image).decode().split("-")[1])
+
+    async def reviewPage(self, b64Image, columns, rows):
+        """The page's answer: issues (none by default), an exception, or a function to await for either."""
+        index = self._index(b64Image)
+        self.calls.append((index, columns, rows))
+        answer = self.answers.get(index, [])
+        if callable(answer):
+            answer = await answer()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
     async def readPage(self, b64Image, columns=None):
-        index = int(base64.b64decode(b64Image).decode().split("-")[1])
+        index = self._index(b64Image)
         self.calls.append((index, columns))
         answer = self.answers[index]
         if isinstance(answer, Exception):
@@ -435,3 +454,235 @@ def test_a_failed_send_leaves_the_batch_ready(monkeypatch):
 def test_a_failed_batch_sends_no_job(monkeypatch):
     store, batchId, sent = scanned(monkeypatch, on=True, answers={0: SALES, 1: PageUnreadable(), 2: PageUnreadable()})
     assert (store.batches[batchId]["state"], sent) == ("failed", [])
+
+
+# the automatic review, the job
+HEADINGS, ROWS = ["Item", "Qty"], [["Tea", "7"], ["Rice", "2"]]
+ISSUE = {"row": "r2", "column": "Qty", "problem": "misread", "seen": "3", "reason": "Photo shows 3, not 2"}
+FOUND = {"row": 1, "col": 1, "problem": "misread", "seen": "3", "reason": "Photo shows 3, not 2"}
+
+
+def reviewable(store, count, headings=HEADINGS, reviews=None, **values):
+    """A ready batch whose pages have rows and wait for their review (or are in the given review states)."""
+    store.reviewSwitch = True
+    draft = buildDraft(headings, [{"index": i, "rows": ROWS} for i in range(count)]).draft
+    batchId = store.add(state="ready", **{"draft": draft, **values})
+    for i in range(count):
+        store.addPage(batchId, i, photo=f"page-{i}".encode(), processed=True, page_result={
+            "rows": copy.deepcopy(ROWS), "doubtful": [[0, 1]], "review": {"state": reviews[i] if reviews else "waiting"}})
+    return batchId
+
+
+def after(seconds, answer=()):
+    async def slow():
+        await asyncio.sleep(seconds)
+        return answer if isinstance(answer, Exception) else list(answer)
+    return slow
+
+
+def down(text):
+    error = ReadingServiceDown()
+    error.__cause__ = RuntimeError(text)
+    return error
+
+
+def review(store, batchId, answers=None):
+    """Run the job; the pages it asked about, and how long it took."""
+    extractor, start = FakeExtractor(answers or {}), time.monotonic()
+    scanBatchTask.reviewBatch(batchId, store, extractor)
+    return [call[0] for call in extractor.calls], time.monotonic() - start
+
+
+def states(store, batchId):
+    return [r and r["state"] for r in reviewsOf(store, batchId)]
+
+
+def test_each_waiting_page_is_checked_once_and_its_findings_are_stored():
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    asked, _ = review(store, batchId, {0: [ISSUE], 1: [{**ISSUE, "row": "r9"}, {**ISSUE, "row": "r1"}]})
+    assert sorted(asked) == [0, 1]
+    assert [p["page_result"] for p in store.pages(batchId)] == [
+        {"rows": ROWS, "doubtful": [[0, 1]], "review": {"state": "done", "findings": [found]}} for found in (FOUND, {**FOUND, "row": 0})]
+    assert review(store, batchId)[0] == []
+
+
+def test_the_review_changes_nothing_on_the_batch():
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    before = copy.deepcopy(store.batches[batchId])
+    review(store, batchId, {0: [ISSUE], 1: PageUnreadable()})
+    assert store.batches[batchId] == before
+
+
+def test_two_columns_with_one_heading_are_told_apart():
+    store = FakeStore()
+    batchId = reviewable(store, 1, headings=["Amount", "Amount"])
+    extractor = FakeExtractor({0: [{**ISSUE, "column": "Amount 2"}]})
+    scanBatchTask.reviewBatch(batchId, store, extractor)
+    assert extractor.calls == [(0, ["Amount", "Amount 2"], ROWS)]
+    assert reviewsOf(store, batchId)[0]["findings"] == [FOUND]
+
+
+def test_blurred_and_other_register_pages_are_not_sent():
+    store = FakeStore()
+    batchId = reviewable(store, 3, reviews=["blurred", "waiting", "other_register"])
+    assert review(store, batchId)[0] == [1]
+    assert states(store, batchId) == ["blurred", "done", "other_register"]
+
+
+@pytest.mark.parametrize("fault", [PageUnreadable(), KeyError("x"), "no photo"])
+def test_a_page_that_fails_leaves_the_others_alone(fault):
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    if fault == "no photo":
+        del store.photos[store.pagesOf[batchId][0]["storage_path"]]
+    review(store, batchId, {0: fault} if isinstance(fault, Exception) else {})
+    assert states(store, batchId) == ["failed", "done"]
+
+
+def test_one_page_that_keeps_failing_costs_only_itself():
+    store = FakeStore()
+    batchId = reviewable(store, 12)
+    asked, _ = review(store, batchId, {2: down("503 UNAVAILABLE")})
+    assert sorted(asked) == list(range(12))
+    assert states(store, batchId) == ["done", "done", "failed"] + ["done"] * 9
+
+
+def test_the_second_such_page_ends_the_review():
+    store = FakeStore()
+    batchId = reviewable(store, 8)
+    asked, seconds = review(store, batchId, {1: down("503 UNAVAILABLE"), 3: after(0.5, down("503 UNAVAILABLE")), 4: after(5)})
+    assert states(store, batchId) == ["done", "failed", "done"] + ["failed"] * 5
+    assert sorted(asked) == [0, 1, 2, 3, 4] and seconds < 2
+    assert store.batches[batchId]["state"] == "ready"
+
+
+@pytest.mark.parametrize("text", [
+    "400 API key not valid", "429 Your prepayment credits are depleted. Please manage your project and billing.",
+    "402 RESOURCE_EXHAUSTED. Your prepayment credits are depleted.",
+    "429 You exceeded your current quota, please check your plan and billing details."])
+def test_empty_credits_or_a_refused_key_end_it_at_once(text):
+    store = FakeStore()
+    batchId = reviewable(store, 6)
+    asked, seconds = review(store, batchId, {0: after(0.1, down(text)), **{i: after(5) for i in range(1, 6)}})
+    assert states(store, batchId) == ["failed"] * 6
+    assert sorted(asked) == [0, 1] and seconds < 2
+
+
+def test_findings_being_stored_when_the_review_stops_are_kept(monkeypatch):
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    save = store.saveReview
+
+    def slowly(batchId, index, result):
+        time.sleep(0.8 if index == 1 else 0)
+        return save(batchId, index, result)
+
+    monkeypatch.setattr(store, "saveReview", slowly)
+    review(store, batchId, {0: after(0.3, down("400 API key not valid")), 1: [ISSUE]})
+    assert reviewsOf(store, batchId) == [{"state": "failed"}, {"state": "done", "findings": [FOUND]}]
+
+
+def test_a_page_whose_findings_cannot_be_stored_is_failed(monkeypatch):
+    store = FakeStore()
+    batchId = reviewable(store, 3)
+    save, faults = store.saveReview, [ConnectionError()]
+
+    def once(batchId, index, result):
+        if index == 1 and faults:
+            raise faults.pop()
+        return save(batchId, index, result)
+
+    monkeypatch.setattr(store, "saveReview", once)
+    review(store, batchId)
+    assert states(store, batchId) == ["done", "failed", "done"]
+
+
+def test_a_review_that_takes_too_long_is_stopped(monkeypatch):
+    monkeypatch.setattr(scanDrafts, "REVIEW_WITHIN_SECONDS", 0.5)
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    _, seconds = review(store, batchId, {1: after(5)})
+    assert states(store, batchId) == ["done", "failed"] and seconds < 2
+
+
+@pytest.mark.parametrize("values", [
+    {"updated_at": (now() - timedelta(minutes=6)).isoformat()}, {"state": "confirming"}, {"state": "confirmed"},
+    {"state": "failed"}, {"draft": None}, "gone", "off"])
+def test_a_job_that_comes_too_late_or_for_nothing_asks_nothing(values):
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    if values == "gone":
+        store.delete(batchId)
+    elif values == "off":
+        store.reviewSwitch = False
+    else:
+        store.batches[batchId].update(values)
+    before = copy.deepcopy((store.batches, store.pagesOf))
+    assert review(store, batchId)[0] == []
+    assert (store.batches, store.pagesOf) == before
+
+
+@pytest.mark.parametrize("ending", ["confirmed", "discarded"])
+def test_a_batch_confirmed_or_discarded_during_the_review_gets_nothing_back(monkeypatch, ending):
+    alert = Mock()
+    monkeypatch.setattr(scanBatchTask, "postSlackAlert", alert)
+    store = FakeStore()
+    batchId = reviewable(store, 12)
+
+    async def end():
+        if ending == "confirmed":
+            store.clearPageResults(batchId)
+            store.move(batchId, ("ready",), {"state": "confirmed", "draft": None})
+        else:
+            store.delete(batchId)
+        return [ISSUE]
+
+    asked, _ = review(store, batchId, {0: end})
+    assert len(asked) <= 4
+    assert all(p["page_result"] is None for p in store.pages(batchId))
+    assert (batchId in store.batches) == (ending == "confirmed")
+    alert.assert_not_called()
+
+
+@pytest.mark.parametrize("answers,discarded,posts", [
+    ({0: PageUnreadable(), 1: PageUnreadable()}, False, 1), ({0: PageUnreadable()}, False, 0),
+    ({0: PageUnreadable(), 1: PageUnreadable()}, True, 0)])
+def test_slack_hears_about_it_when_no_page_could_be_checked(monkeypatch, answers, discarded, posts):
+    alert = Mock()
+    monkeypatch.setattr(scanBatchTask, "postSlackAlert", alert)
+    store = FakeStore()
+    batchId = reviewable(store, 2)
+    if discarded:
+        async def gone():
+            store.delete(batchId)
+            return PageUnreadable()
+        answers = {**answers, 0: gone}
+    review(store, batchId, answers)
+    assert [(c.args[0], c.args[2]) for c in alert.call_args_list] == [("scan_review_failing", 21600)] * posts
+
+
+def test_the_log_has_counts_and_no_text_from_the_page():
+    store = FakeStore()
+    batchId = reviewable(store, 3)
+    lines = []
+    sink = logger.add(lines.append, format="{level} {message}")
+    try:
+        review(store, batchId, {0: [ISSUE], 1: KeyError("Rice Photo shows 3")})
+    finally:
+        logger.remove(sink)
+    text = "".join(lines)
+    assert re.search(rf"INFO scan: batch {batchId} review: 3 pages, 2 checked, 1 failed, 1 findings, \d+\.\d s\.", text)
+    assert "Rice" not in text and "Photo shows" not in text
+
+
+def test_reviews_have_their_own_queue_and_worker():
+    from nubrix.triggers.celery import celeryApp
+    assert celeryApp.conf.task_routes[scanBatchTask.REVIEW_TASK] == {"queue": "scan-reviews"}
+    assert not celeryApp.tasks[scanBatchTask.REVIEW_TASK].acks_late  # a page that crashes the worker must not come back for ever
+    config = configparser.RawConfigParser()
+    config.read("supervisord.conf", encoding="utf-8")
+    listening = {s: config[s]["command"] for s in config.sections() if "scan-reviews" in config[s].get("command", "")}
+    assert list(listening) == ["program:celery-reviews"]
+    assert "-Q scan-reviews -n reviews@%%h" in listening["program:celery-reviews"]
