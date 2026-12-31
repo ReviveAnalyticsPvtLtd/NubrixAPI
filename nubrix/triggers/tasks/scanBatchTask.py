@@ -16,8 +16,8 @@ inside the task bodies.
 """
 
 __all__ = [
-    "KPI_TASK", "MAINTENANCE_TASK", "PROCESS_TASK", "SCAN_TASK_OPTIONS", "WATCHDOG_TASK",
-    "generateKpis", "maintain", "processBatch", "sendKpis", "sendProcess", "watch",
+    "KPI_TASK", "MAINTENANCE_TASK", "PROCESS_TASK", "REVIEW_QUEUE", "REVIEW_TASK", "SCAN_TASK_OPTIONS", "WATCHDOG_TASK",
+    "generateKpis", "maintain", "processBatch", "sendKpis", "sendProcess", "sendReview", "watch",
 ]
 
 import asyncio
@@ -32,7 +32,9 @@ PROCESS_TASK = "NubrixAI.processScanBatch"
 KPI_TASK = "NubrixAI.scanBatchKpis"
 WATCHDOG_TASK = "NubrixAI.scanBatchWatchdog"
 MAINTENANCE_TASK = "NubrixAI.scanBatchMaintenance"
+REVIEW_TASK = "NubrixAI.reviewScanBatch"
 SCAN_QUEUE = "scans"
+REVIEW_QUEUE = "scan-reviews"
 # acks_late with reject_on_worker_lost: a batch whose worker died is delivered again and resumes from its pages.
 SCAN_TASK_OPTIONS = {"bind": True, "ignore_result": True, "acks_late": True, "reject_on_worker_lost": True}
 
@@ -53,6 +55,10 @@ def sendProcess(app, batchId: str) -> None:
 
 def sendKpis(app, projectId: str, userId: str) -> None:
     app.send_task(KPI_TASK, args=[projectId, userId], queue=SCAN_QUEUE, ignore_result=True)
+
+
+def sendReview(app, batchId: str) -> None:
+    app.send_task(REVIEW_TASK, args=[batchId], queue=REVIEW_QUEUE, ignore_result=True)
 
 
 class _BatchGone(Exception):
@@ -87,8 +93,9 @@ def processBatch(task, batchId: str, store=None, extractor=None) -> None:
         return
     extractor = extractor or _extractor(row["project_id"], row["user_id"])
     try:
-        columns = asyncio.run(_whileRecordingProgress(store, batchId, _readPages(store, batchId, extractor)))
-        pages = [_draftPage(p) for p in store.pages(batchId)]
+        columns = asyncio.run(_whileRecordingProgress(store, batchId, _readPages(store, batchId, extractor, store.reviewOn())))
+        stored = store.pages(batchId)
+        pages = [_draftPage(p) for p in stored]
     except Retry:
         raise
     except _BatchGone:
@@ -105,10 +112,20 @@ def processBatch(task, batchId: str, store=None, extractor=None) -> None:
     outcome = buildDraft(columns, pages)
     if outcome.state == "failed":
         store.move(batchId, ("processing",), {"state": "failed", "fail_reason": outcome.reason})
-    else:
-        store.move(batchId, ("processing",), {"state": "ready", "draft": outcome.draft})
+    elif store.move(batchId, ("processing",), {"state": "ready", "draft": outcome.draft}) and outcome.draft and task is not None:
+        _askForReview(task.app, batchId, stored)
     unread = sum(1 for p in pages if p["unread"])
     logger.info(f"scan: batch {batchId} {outcome.state}: {len(pages)} pages, {unread} unread.")
+
+
+def _askForReview(app, batchId: str, pages: list[dict]) -> None:
+    """Have the ready batch's waiting pages checked. The scan is done, so a message that cannot be sent changes nothing."""
+    if not any((p.get("page_result") or {}).get("review") == {"state": "waiting"} for p in pages):
+        return
+    try:
+        sendReview(app, batchId)
+    except Exception as e:
+        logger.warning(f"scan: the review of batch {batchId} could not be queued ({type(e).__name__}).")
 
 
 def _draftPage(page: dict) -> dict:
@@ -135,8 +152,12 @@ async def _whileRecordingProgress(store, batchId: str, work):
         heartbeat.cancel()
 
 
-async def _readPages(store, batchId: str, extractor) -> list[str]:
-    """Read the batch's unprocessed pages and return the register's columns ([] when no heading was found)."""
+async def _readPages(store, batchId: str, extractor, reviewing: bool) -> list[str]:
+    """Read the batch's unprocessed pages and return the register's columns ([] when no heading was found).
+
+    When `reviewing`, each page with rows is stored as waiting for its review, or with the reason it gets none: every
+    cell of a blurred page or one of another register is highlighted already.
+    """
     from api.services import scanDrafts
     from api.services.scanDrafts import mostlyDoubtful, otherRegister, pageRows
     from nubrix.components.handwrittenTableExtractor import PageUnreadable
@@ -178,13 +199,18 @@ async def _readPages(store, batchId: str, extractor) -> list[str]:
             logger.info(f"scan: batch {batchId} page {page['page_index']} was mostly guessed or had no rows; shown as unread.")
             await asyncio.to_thread(store.savePage, batchId, page["page_index"], None, True)
             return []
+        review = "waiting"
         if known and otherRegister(headingRows, rows):
+            review = "other_register"
             logger.info(f"scan: batch {batchId} page {page['page_index']} does not match the heading's columns; all of it highlighted.")
             doubtful = [[r, c] for r in range(len(rows)) for c in range(len(headers))]
         elif await asyncio.to_thread(blurred, photo):
+            review = "blurred"
             logger.info(f"scan: batch {batchId} page {page['page_index']} photo is out of focus or smeared; all of it highlighted.")
             doubtful = [[r, c] for r in range(len(rows)) for c in range(len(headers))]
         result = {"rows": rows, "doubtful": doubtful}
+        if reviewing and rows:
+            result["review"] = {"state": review}
         if not known:
             result["headers"] = headers
             headingRows[:] = rows

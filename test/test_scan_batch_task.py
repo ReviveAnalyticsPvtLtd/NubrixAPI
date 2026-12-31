@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from celery.exceptions import Retry
 
+from api.services import scanDrafts
 from api.services.scanDrafts import MOSTLY_UNREAD, placeholderText
 from nubrix.components.handwrittenTableExtractor import PageUnreadable, ReadingServiceDown
 from nubrix.triggers.tasks import scanBatchTask
@@ -43,6 +44,7 @@ class FakeTask:
     def __init__(self, retries=0):
         self.request = type("R", (), {"retries": retries})()
         self.retry = Mock(side_effect=Retry())
+        self.app = Mock()
 
 
 def test_the_first_page_gives_the_columns_the_others_are_read_against():
@@ -122,13 +124,13 @@ def test_a_later_page_with_no_rows_is_shown_as_unread():
 
 SALES = {"headers": ["Date", "Customer", "Qty", "Amount"],
          "rows": [["1/12/26", "Ramesh", "2", "420"], ["2/12/26", "Sunita", "1", "145"], ["2/12/26", "Anil", "3", "66"]]}
+WAGES = [["Zoya", "28", "450", "12600"], ["Mohan", "21", "-", "8400"], ["Arjun", "21", "450", "9450"]]
 
 
 def test_a_page_whose_columns_hold_other_kinds_of_values_is_highlighted_whole():
     store = FakeStore()
     batchId = batchWith(store, 2)
-    wages = {"rows": [["Zoya", "28", "450", "12600"], ["Mohan", "21", "-", "8400"], ["Arjun", "21", "450", "9450"]]}
-    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: SALES, 1: wages}))
+    scanBatchTask.processBatch(FakeTask(), batchId, store, FakeExtractor({0: SALES, 1: {"rows": WAGES}}))
     draft = store.batches[batchId]["draft"]
     marked = {(c["rowIndex"], c["colIndex"]) for c in draft["lowConfidenceCells"]}
     assert marked == {(r, c) for r in (3, 4, 5) for c in range(4)}
@@ -143,7 +145,6 @@ def test_a_page_of_the_same_register_with_dittos_and_blanks_is_not_highlighted()
 
 
 def test_a_blurred_photo_has_every_cell_highlighted(monkeypatch):
-    from api.services import scanDrafts
     store = FakeStore()
     batchId = batchWith(store, 3)
     smeared = {"rows": [["4/12/26", "Gopal", "1", "90"]]}
@@ -376,3 +377,61 @@ def test_maintenance_forgets_page_usage_older_than_two_days():
     scanBatchTask.maintain(store)
     assert [u["pages"] for u in store.usage] == [2]
 
+
+# the automatic review, the reader's part: pages wait for it, and one job is sent once the draft is there
+MIXED = {0: SALES, 1: {"rows": SALES["rows"][:2]}, 2: PageUnreadable(), 3: {"rows": WAGES}}  # page 1 is blurred
+
+
+def scanned(monkeypatch, on, answers=MIXED, sendTask=None):
+    """A batch read with the switch on or off, as (store, batchId, what was sent and the batch's state at that moment)."""
+    store = FakeStore()
+    store.reviewSwitch = on
+    batchId = batchWith(store, len(answers))
+    monkeypatch.setattr(scanDrafts, "photoSharpness", lambda photo: (5.0, 1.0) if photo == b"page-1" else (40.0, 1.2))
+    task, sent = FakeTask(), []
+    task.app.send_task = sendTask or (
+        lambda name, args, queue, ignore_result: sent.append((name, args, queue, store.batches[batchId]["state"])))
+    scanBatchTask.processBatch(task, batchId, store, FakeExtractor(answers))
+    return store, batchId, sent
+
+
+def reviewsOf(store, batchId):
+    return [(p["page_result"] or {}).get("review") for p in store.pages(batchId)]
+
+
+def test_with_the_switch_on_pages_wait_for_a_review_and_one_job_is_sent_after_ready(monkeypatch):
+    store, batchId, sent = scanned(monkeypatch, on=True)
+    assert reviewsOf(store, batchId) == [{"state": "waiting"}, {"state": "blurred"}, None, {"state": "other_register"}]
+    assert sent == [("NubrixAI.reviewScanBatch", [batchId], "scan-reviews", "ready")]
+
+
+def test_with_the_switch_off_nothing_is_marked_or_sent(monkeypatch):
+    store, batchId, sent = scanned(monkeypatch, on=False)
+    assert store.batches[batchId]["state"] == "ready"
+    assert all("review" not in (p["page_result"] or {}) for p in store.pages(batchId))
+    assert sent == []
+
+
+def test_a_page_with_a_heading_and_no_rows_is_not_marked(monkeypatch):
+    store, batchId, _ = scanned(monkeypatch, on=True, answers={0: {"headers": SALES["headers"]}, 2: {"rows": SALES["rows"]}, 1: PageUnreadable()})
+    assert reviewsOf(store, batchId) == [None, None, {"state": "waiting"}]
+
+
+def test_the_draft_is_the_same_with_the_switch_on_and_off(monkeypatch):
+    drafts = [store.batches[batchId]["draft"] for store, batchId, _ in (scanned(monkeypatch, on) for on in (True, False))]
+    assert drafts[0] == drafts[1]
+
+
+def test_a_batch_whose_pages_are_all_blurred_sends_no_job(monkeypatch):
+    store, batchId, sent = scanned(monkeypatch, on=True, answers={0: PageUnreadable(), 1: SALES})
+    assert (store.batches[batchId]["state"], reviewsOf(store, batchId), sent) == ("ready", [None, {"state": "blurred"}], [])
+
+
+def test_a_failed_send_leaves_the_batch_ready(monkeypatch):
+    store, batchId, _ = scanned(monkeypatch, on=True, sendTask=Mock(side_effect=ConnectionError()))
+    assert store.batches[batchId]["state"] == "ready"
+
+
+def test_a_failed_batch_sends_no_job(monkeypatch):
+    store, batchId, sent = scanned(monkeypatch, on=True, answers={0: SALES, 1: PageUnreadable(), 2: PageUnreadable()})
+    assert (store.batches[batchId]["state"], sent) == ("failed", [])
