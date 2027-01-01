@@ -122,10 +122,11 @@ class ScanBatchStore:
                 .eq("batch_id", batchId).order("page_index").execute().data or [])
 
     def saveReview(self, batchId: str, index: int, result: dict) -> bool:
-        """Store a page's result with its review; False when the page has none any more (confirmed or discarded)."""
+        """Store a page's result with its review if the page still waits for one: a job can arrive twice, and the second
+        copy must not undo the first. False when the batch has no page results any more (confirmed or discarded)."""
         response = (self.client.table("scan_batch_pages").update({"page_result": result}, count="exact", returning="minimal")
-                    .eq("batch_id", batchId).eq("page_index", index).not_.is_("page_result", "null").execute())
-        return bool(response.count)
+                    .eq("batch_id", batchId).eq("page_index", index).eq("page_result->review->>state", "waiting").execute())
+        return bool(response.count) or any(page["review"] for page in self.reviews(batchId))
 
     # photos
     def uploadPhoto(self, path: str, data: bytes) -> None:

@@ -599,6 +599,20 @@ def test_a_page_whose_findings_cannot_be_stored_is_failed(monkeypatch):
     assert states(store, batchId) == ["done", "failed", "done"]
 
 
+@pytest.mark.parametrize("answer", [[], PageUnreadable()])
+def test_a_second_copy_of_the_job_changes_no_stored_review_and_goes_on_with_its_other_pages(answer):
+    store = FakeStore()
+    batchId = reviewable(store, 5)
+
+    async def second():
+        store.saveReview(batchId, 0, {"rows": ROWS, "doubtful": [[0, 1]], "review": {"state": "done", "findings": [FOUND]}})
+        return answer
+
+    review(store, batchId, {0: second, 1: PageUnreadable()})
+    assert states(store, batchId) == ["done", "failed", "done", "done", "done"]
+    assert reviewsOf(store, batchId)[0]["findings"] == [FOUND]
+
+
 def test_a_review_that_takes_too_long_is_stopped(monkeypatch):
     monkeypatch.setattr(scanDrafts, "REVIEW_WITHIN_SECONDS", 0.5)
     store = FakeStore()

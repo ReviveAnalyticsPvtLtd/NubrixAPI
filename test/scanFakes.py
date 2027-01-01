@@ -143,10 +143,9 @@ class FakeStore:
 
     def saveReview(self, batchId, index, result):
         page = self.pagesOf.get(batchId, {}).get(index)
-        if page is None or page["page_result"] is None:
-            return False
-        page["page_result"] = result
-        return True
+        if page and (page["page_result"] or {}).get("review", {}).get("state") == "waiting":
+            page["page_result"] = result
+        return any(p["review"] for p in self.reviews(batchId))
 
     # photos
     def uploadPhoto(self, path, data):

@@ -85,23 +85,26 @@ def test_project_photos_go_before_rows_and_a_storage_failure_keeps_the_rows():
     assert ("scan_batches", "delete", (), {}) in working.log
 
 
-def storeOver(changed=0):
-    """The store on the real query builder, its requests kept instead of sent."""
+def storeOver(changed=0, rows=()):
+    """The store on the real query builder, its requests kept instead of sent; a read answers `rows`."""
     requests = []
 
     def answer(request):
         requests.append(request)
-        return httpx.Response(200, json=[], headers={"content-range": f"*/{changed}"})
+        return httpx.Response(200, json=list(rows), headers={"content-range": f"*/{changed}"})
 
     return ScanBatchStore(SyncPostgrestClient("http://db.test", http_client=httpx.Client(transport=httpx.MockTransport(answer)))), requests
 
 
-@pytest.mark.parametrize("changed", [0, 1])
-def test_a_review_is_stored_only_while_the_page_still_has_its_result(changed):
-    store, requests = storeOver(changed)
-    assert store.saveReview("b1", 3, {"rows": []}) is bool(changed)
-    [request] = requests
-    assert (request.method, dict(request.url.params)) == ("PATCH", {"batch_id": "eq.b1", "page_index": "eq.3", "page_result": "not.is.null"})
+@pytest.mark.parametrize("changed,reviews,batchLeft", [
+    (1, [], True), (0, [None, {"state": "done", "findings": []}], True),  # another copy of the job was first
+    (0, [None, None], False), (0, [], False)])  # confirmed, discarded
+def test_a_review_is_stored_only_while_the_page_waits_for_one(changed, reviews, batchLeft):
+    store, requests = storeOver(changed, [{"page_index": i, "review": r} for i, r in enumerate(reviews)])
+    assert store.saveReview("b1", 3, {"rows": []}) is batchLeft
+    request = requests[0]
+    assert (request.method, dict(request.url.params)) == (
+        "PATCH", {"batch_id": "eq.b1", "page_index": "eq.3", "page_result->review->>state": "eq.waiting"})
     assert request.headers["prefer"] == "return=minimal,count=exact"
 
 
