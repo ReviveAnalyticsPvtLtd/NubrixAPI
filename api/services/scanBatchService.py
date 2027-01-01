@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from api.commons import requireProjectOwner, updateProjectModifiedAt
 from api.services.scanBatchStore import scanBatchStore
-from api.services.scanDrafts import ConfirmRefused, confirmFrame, validateConfirm
+from api.services.scanDrafts import ConfirmRefused, confirmFrame, reviewAnswer, reviewSecondsLeft, validateConfirm
 from utils.exceptionHandler import CustomException
 from utils.logger import logger
 
@@ -192,6 +192,9 @@ class ScanBatchService:
         eta = self._eta(row)
         if state in ("queued", "processing") and eta is not None:
             answer["etaSeconds"] = eta
+        review = self._review(batchId) if row["state"] == "ready" else None
+        if review:
+            answer["reviewState"] = review["state"]
         return answer
 
     @staticmethod
@@ -215,7 +218,23 @@ class ScanBatchService:
             raise _refuse(422, "DEGENERATE_RESULT", DEGENERATE)
         if state != "ready":
             raise _refuse(409, "STILL_PROCESSING", STILL_PROCESSING)
-        return {"batchId": batchId, **draft}
+        review = self._review(batchId, draft)
+        return {"batchId": batchId, **draft, **({"review": review} if review else {})}
+
+    def _review(self, batchId: str, draft: dict | None = None) -> dict | None:
+        """What the automatic review found in a ready batch, or None: a review never breaks the call that shows it."""
+        try:
+            if not self.store.reviewOn():
+                return None
+            pages = self.store.reviews(batchId)
+            if draft is None:  # `status` needs the state alone; without the draft's rows a finding has no place
+                pages = [{**p, "review": p["review"] and {"state": p["review"]["state"]}} for p in pages]
+            waiting = any(p["review"] and p["review"]["state"] == "waiting" for p in pages)
+            late = waiting and reviewSecondsLeft(self.store.get(batchId)["updated_at"]) <= 0
+            return reviewAnswer(pages, draft["provenance"] if draft else [], late)
+        except Exception as e:
+            logger.warning(f"scan: the review of batch {batchId} could not be shown ({type(e).__name__}).")
+            return None
 
     # §4.6; the route has checked the caller owns the project
     def listOpen(self, projectId: str, user) -> dict:

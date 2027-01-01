@@ -14,10 +14,13 @@ __all__ = ["BUCKET", "ScanBatchStore", "scanBatchStore"]
 from datetime import datetime, timezone
 
 from api.commons import client as sharedClient
+from utils import slackAlert
+from utils.logger import logger
 
 BUCKET = "ScanPages"
 _PAGE = 1000
 _BATCH_COLUMNS = "batch_id, project_id, user_id, state, fail_reason, attempts, last_progress_at, created_at, updated_at"
+_REVIEW_SWITCH = "scan:review"
 _SWEEP = 500  # batches one watchdog or maintenance run handles; the rest wait for the next run
 
 
@@ -99,6 +102,31 @@ class ScanBatchStore:
     def savePage(self, batchId: str, index: int, result: dict | None, unread: bool) -> None:
         (self.client.table("scan_batch_pages").update({"page_result": result, "processed": True, "unread": unread})
          .eq("batch_id", batchId).eq("page_index", index).execute())
+
+    # the automatic review: its findings live in each page's result, so they go when that is cleared
+    def reviewOn(self) -> bool:
+        """Whether scans are reviewed: the Redis key `scan:review` holds "on". Off when Redis does not answer in time."""
+        try:
+            client = slackAlert._redisClient()  # two-second limits and no retries: `status` and `result` wait for this
+            try:
+                return client.get(_REVIEW_SWITCH) == b"on"
+            finally:
+                client.close()
+        except Exception as e:
+            logger.warning(f"scan: the review switch could not be read, taken as off ({type(e).__name__}).")
+            return False
+
+    def reviews(self, batchId: str) -> list[dict]:
+        """Each page's {"page_index", "review"} without its rows."""
+        return (self.client.table("scan_batch_pages").select("page_index, review:page_result->review")
+                .eq("batch_id", batchId).order("page_index").execute().data or [])
+
+    def saveReview(self, batchId: str, index: int, result: dict) -> bool:
+        """Store a page's result with its review if the page still waits for one: a job can arrive twice, and the second
+        copy must not undo the first. False when the batch has no page results any more (confirmed or discarded)."""
+        response = (self.client.table("scan_batch_pages").update({"page_result": result}, count="exact", returning="minimal")
+                    .eq("batch_id", batchId).eq("page_index", index).eq("page_result->review->>state", "waiting").execute())
+        return bool(response.count) or any(page["review"] for page in self.reviews(batchId))
 
     # photos
     def uploadPhoto(self, path: str, data: bytes) -> None:

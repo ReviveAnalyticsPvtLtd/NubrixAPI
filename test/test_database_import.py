@@ -316,7 +316,7 @@ def test_supersededJobStops(job):
 def test_tasksRouteToImportsQueue():
     from nubrix.triggers.celery import celeryApp
 
-    assert celeryApp.conf.task_routes == {"NubrixAI.importBatch": {"queue": "imports"}, "NubrixAI.processScanBatch": {"queue": "scans"}, "NubrixAI.scanBatchKpis": {"queue": "scans"}}
+    assert celeryApp.conf.task_routes == {"NubrixAI.importBatch": {"queue": "imports"}, "NubrixAI.processScanBatch": {"queue": "scans"}, "NubrixAI.scanBatchKpis": {"queue": "scans"}, "NubrixAI.reviewScanBatch": {"queue": "scan-reviews"}}
     task = celeryApp.tasks["NubrixAI.importBatch"]
     assert (task.acks_late, task.reject_on_worker_lost, task.ignore_result) == (True, True, True)
     assert "NubrixAI.importKpis" not in celeryApp.tasks
@@ -337,7 +337,7 @@ def test_celeryAppLoadsNoImportService():
     assert done.returncode == 0, done.stderr[-2000:]
     loaded, routes = json.loads(done.stdout.strip().splitlines()[-1])
     assert loaded == []
-    assert routes == {"NubrixAI.importBatch": {"queue": "imports"}, "NubrixAI.processScanBatch": {"queue": "scans"}, "NubrixAI.scanBatchKpis": {"queue": "scans"}}
+    assert routes == {"NubrixAI.importBatch": {"queue": "imports"}, "NubrixAI.processScanBatch": {"queue": "scans"}, "NubrixAI.scanBatchKpis": {"queue": "scans"}, "NubrixAI.reviewScanBatch": {"queue": "scan-reviews"}}
 
 
 REDACTED = {"argsrepr": "(redacted)", "kwargsrepr": "{}"}

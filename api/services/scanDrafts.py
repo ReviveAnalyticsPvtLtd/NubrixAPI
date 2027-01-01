@@ -6,12 +6,14 @@ the table the user confirms. No storage, no LLM, so every rule here is tested di
 """
 
 __all__ = [
-    "ConfirmRefused", "DraftOutcome", "MAX_ROWS", "MOSTLY_UNREAD",
-    "buildDraft", "confirmFrame", "mostlyDoubtful", "otherRegister", "photoSharpness", "pageRows", "placeholderText", "validateConfirm",
+    "ConfirmRefused", "DraftOutcome", "MAX_ROWS", "MOSTLY_UNREAD", "REVIEW_WITHIN_SECONDS",
+    "buildDraft", "confirmFrame", "mostlyDoubtful", "otherRegister", "pageFindings", "photoSharpness", "pageRows",
+    "placeholderText", "reviewAnswer", "reviewSecondsLeft", "validateConfirm",
 ]
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import pandas as pd
 
@@ -28,6 +30,13 @@ _DITTO = {'"', '""', "''", ",,", "\u3003", "\u201c", "\u201d", "\u2033", "do", "
 _DOTTED_THOUSANDS = re.compile(r"(?:₹|rs\.?|inr)?\s*[1-9]\d{0,2}(?:\.\d{2})*\.\d{3}\s*(?:/-|/=)?", re.IGNORECASE)
 _DAY_FIRST = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})")
 _LEADING_ZERO = re.compile(r"0\d+")  # 007, 05: a code or a count written with its zeros, kept as text
+REVIEW_WITHIN_SECONDS = 300  # from the moment the draft is ready; after that nobody waits for the review any more
+_REASON_LENGTH = 160
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # a NUL or half a character: the database refuses the whole page for one
+# "row 4", "rows 4, 5 and 6", "rows 4-6". A number that goes on as a date (2/11/26) or a decimal (2.5 kg) names no row
+_ROW_NUMBER = r"\d+(?!\d|[./]\d)"
+_ROWS_NAMED = re.compile(rf"\brow\s+{_ROW_NUMBER}(?!-\d)|\brows\s+{_ROW_NUMBER}(?:(?:\s*,\s*|\s+and\s+|\s*&\s*|\s+to\s+|\s*-\s*){_ROW_NUMBER})*",
+                         re.IGNORECASE)
 
 
 def placeholderText(pageIndex: int) -> str:
@@ -168,6 +177,90 @@ def _uniqueNames(columns: list[str]) -> list[str]:
         seen.add(name.lower())
         names.append(name)
     return names
+
+
+# the automatic review of a read page
+def _asStored(value: str):
+    """A cell as confirm would store it, to compare what the photo shows with the table: 420/- is 420, 9/11/26 is 09/11/2026."""
+    v = " ".join(value.split())
+    if re.fullmatch(r"\d+( \d+)+", v):  # 98765 43211: a mobile number written with a space
+        v = v.replace(" ", "")
+    if v in _EMPTY_MARKERS:
+        return ""
+    number = _number(v)
+    if number is not None and not _LEADING_ZERO.fullmatch(v):
+        return round(number, 2)
+    day = _dayFirst(v)
+    return day.date().isoformat() if day is not None else v.casefold()
+
+
+def _columnOf(columns: list[str], heading: str) -> int | None:
+    """The column with this heading: exactly as it is first, because two can differ only in their spaces."""
+    if heading in columns:
+        return columns.index(heading)
+    collapsed = [" ".join(c.split()) for c in columns]
+    heading = " ".join(heading.split())
+    return collapsed.index(heading) if heading in collapsed else None
+
+
+def pageFindings(columns: list[str], rows: list[list[str]], issues: list) -> list[dict]:
+    """What the model wants checked on one page, as {"row", "col", "problem", "seen", "reason"} counted within the page;
+    `col` is None for a whole row. Left out: a row or heading that does not exist, a "misread" whose photo value is
+    what the table says, and an item of the wrong shape, without a reason or with text the database refuses."""
+    findings = []
+    for issue in issues:
+        fields = [issue.get(k) for k in ("row", "column", "problem", "seen", "reason")] if isinstance(issue, dict) else [None]
+        if not all(isinstance(v, str) for v in fields):
+            continue
+        named, heading, problem, seen, reason = fields
+        match = re.fullmatch(r"r(\d{1,4})", named.strip())
+        row = int(match[1]) - 1 if match else -1
+        col = _columnOf(columns, heading) if heading else None
+        reason = " ".join(re.sub("[{}]", "", reason).split())[:_REASON_LENGTH]  # {row:N} is the server's own mark
+        if not 0 <= row < len(rows) or (heading and col is None) or not reason or _UNSTORABLE.search(problem + seen + reason):
+            continue
+        if problem == "misread" and col is not None and seen.strip() and _asStored(seen) == _asStored(rows[row][col]):
+            continue
+        findings.append({"row": row, "col": col, "problem": problem, "seen": seen, "reason": reason})
+    return findings
+
+
+def reviewSecondsLeft(readyAt: str, now: datetime | None = None) -> float:
+    """Seconds a review still has; `readyAt` is the ready batch's updated_at."""
+    return REVIEW_WITHIN_SECONDS - ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(readyAt)).total_seconds()
+
+
+def reviewAnswer(pages: list[dict], provenance: list[dict], late: bool) -> dict | None:
+    """The review the app gets, its findings moved to their rows in the whole table; None when no page has one.
+
+    `pages` are {"page_index", "review"}. The model saw one page, so a row number in its reasons becomes {row:N} with
+    N the row's index in the draft; the app shows the number that row has on screen. When it is `late`, a page still
+    waiting counts as failed: its review was lost.
+    """
+    findings, notChecked, states = [], [], set()
+    for page in pages:
+        review = page["review"]
+        if not review:
+            continue
+        index, state = page["page_index"], review["state"]
+        if state == "waiting" and late:
+            state = "failed"
+        states.add(state)
+        if state not in ("done", "waiting"):
+            notChecked.append({"pageIndex": index, "why": state})
+        if not review.get("findings"):
+            continue
+        onPage = [p["rowIndex"] for p in provenance if p["pageIndex"] == index]
+
+        def named(match: re.Match) -> str:
+            return re.sub(r"\d+", lambda n: f"{{row:{onPage[int(n[0]) - 1]}}}" if 1 <= int(n[0]) <= len(onPage) else n[0], match[0])
+
+        findings.extend({"rowIndex": onPage[f["row"]], "colIndex": f["col"], "problem": f["problem"],
+                         "reason": _ROWS_NAMED.sub(named, f["reason"])} for f in review["findings"])
+    if not states:
+        return None
+    state = "running" if "waiting" in states else "incomplete" if "failed" in states else "done"
+    return {"state": state, "findings": findings, "pagesNotChecked": notChecked}
 
 
 class ConfirmRefused(ValueError):

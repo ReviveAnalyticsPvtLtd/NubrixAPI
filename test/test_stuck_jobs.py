@@ -10,8 +10,9 @@ from nubrix.triggers.celery import celeryApp
 from utils import slackAlert
 
 # Seconds. Fifty emails that each time out take about 17 minutes. 150 pages can take an hour to read. An import batch
-# loads at most eight tables, and an import whose lock ran out after six hours is reported as failed.
-LIMITS = {"celery": 1800, "celery-scans": 7200, "celery-imports": 21600}
+# loads at most eight tables, and an import whose lock ran out after six hours is reported as failed. A review stops
+# itself after five minutes.
+LIMITS = {"celery": 1800, "celery-scans": 7200, "celery-reviews": 600, "celery-imports": 21600}
 
 
 def test_every_worker_stops_a_job_that_hangs():

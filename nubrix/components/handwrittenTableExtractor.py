@@ -8,10 +8,12 @@ page is read against those columns, because continuation pages of a register rar
 a reply that cannot be parsed is never taken for an empty page: it is read again with twice the token limit,
 and then reported as PageUnreadable, so the draft can show the gap.
 
-Configuration: config.ini [SCANTABLE]; prompt: prompts.yaml handwrittenTableExtractionPrompt.
+`reviewPage` compares a page that was read with its photo once more and lists what the owner should check.
+
+Configuration: config.ini [SCANTABLE]; prompts: prompts.yaml handwrittenTableExtractionPrompt and scanPageReviewPrompt.
 """
 
-__all__ = ["HandwrittenTableExtractor", "PageUnreadable", "ReadingServiceDown", "scanSettings"]
+__all__ = ["HandwrittenTableExtractor", "PageUnreadable", "ReadingServiceDown", "REVIEW_SCHEMA", "modelRefused", "scanSettings"]
 
 import asyncio
 import json
@@ -22,6 +24,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from nubrix.components.pdfTableExtractor import PdfTableExtractor
 from nubrix.utils import getConfig, readYaml
+from utils.creditsAlert import isCreditsDepleted
 from utils.llm import getGenaiLlm
 from utils.logger import logger
 
@@ -30,6 +33,12 @@ _CONFIGURATION = ("401", "403", "api key", "api_key", "permission", "unauthentic
 # "rate limit", not "rate": a model error names the generateContent method, which would read as a rate limit
 _TRANSIENT = ("429", "500", "502", "503", "504", "rate limit", "ratelimit", "rate_limit", "quota", "unavailable", "deadline", "timeout",
               "timed out", "connection", "overloaded", "resource_exhausted", "internal")
+
+_TEXT = {"type": "string"}
+_PROBLEMS = ["misread", "missing_value", "wrong_column", "does_not_add_up", "impossible_value", "spelling", "repeated_row", "missing_row"]
+REVIEW_SCHEMA = {"type": "object", "required": ["issues"], "properties": {"issues": {"type": "array", "items": {
+    "type": "object", "required": ["row", "column", "problem", "seen", "reason"],
+    "properties": {"row": _TEXT, "column": _TEXT, "problem": {"type": "string", "enum": _PROBLEMS}, "seen": _TEXT, "reason": _TEXT}}}}}
 
 
 class PageUnreadable(Exception):
@@ -57,6 +66,11 @@ def scanSettings() -> dict:
 def _isConfiguration(error: Exception) -> bool:
     text = f"{type(error).__name__} {error}".lower()
     return any(marker in text for marker in _CONFIGURATION)
+
+
+def modelRefused(error: ReadingServiceDown) -> bool:
+    """True when the key, the quota or the credits are the reason: every other page would be refused too."""
+    return _isConfiguration(error.__cause__) or isCreditsDepleted(error.__cause__)
 
 
 def _describe(error: Exception) -> str:
@@ -93,12 +107,14 @@ class HandwrittenTableExtractor:
         self.projectId = projectId
         self.userId = userId
         self.settings = settings or scanSettings()
-        self.prompt = readYaml(filePath=os.path.join(os.getcwd(), "prompts.yaml")).get("handwrittenTableExtractionPrompt", "")
+        prompts = readYaml(filePath=os.path.join(os.getcwd(), "prompts.yaml"))
+        self.prompt = prompts.get("handwrittenTableExtractionPrompt", "")
+        self.reviewPrompt = prompts.get("scanPageReviewPrompt", "")
         self._llmFactory = llmFactory
 
-    def _llm(self, maxTokens: int):
+    def _llm(self, maxTokens: int, **bound):
         llm = self._llmFactory(model=self.settings["model"], max_tokens=maxTokens)
-        return llm.bind(response_mime_type="application/json")
+        return llm.bind(response_mime_type="application/json", **bound)
 
     @staticmethod
     def _instruction(columns: list[str] | None) -> str:
@@ -128,6 +144,31 @@ class HandwrittenTableExtractor:
             except (ValueError, TypeError) as e:
                 logger.warning(f"HandwrittenTableExtractor: unusable reply at {maxTokens} tokens ({type(e).__name__}).")
         raise PageUnreadable("no usable reply after the larger token limit")
+
+    async def reviewPage(self, b64Image: str, columns: list[str], rows: list[list[str]]) -> list:
+        """What the model says should be checked on a page that was read, as it answered: scanDrafts.pageFindings filters it.
+        An unusable answer is not asked for again (PageUnreadable): the review is an extra."""
+        from utils.llm import getLangfuseConfig
+        # only tabs and line breaks become a space: two headings can differ in their other spaces
+        table = "\n".join("\t".join(re.sub(r"[\t\r\n]+", " ", cell) for cell in line)
+                          for line in [["row", *columns], *([f"r{n}", *row] for n, row in enumerate(rows, 1))])
+        messages = [
+            SystemMessage(content=self.reviewPrompt),
+            HumanMessage(content=[
+                {"type": "text", "text": f"The table:\n{table}"},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64Image}"}},
+            ]),
+        ]
+        config = getLangfuseConfig(trace_name="HandwrittenTableExtractor-ReviewPage", projectId=self.projectId, userId=self.userId) or None
+        llm = self._llm(self.settings["maxTokens"], response_json_schema=REVIEW_SCHEMA, thinking_level="low", timeout=60, max_retries=1)
+        response = await self._invoke(llm, messages, config)
+        try:
+            issues = json.loads(PdfTableExtractor._responseToText(response))["issues"]
+        except (ValueError, TypeError, KeyError) as e:
+            raise PageUnreadable("unusable review answer") from e
+        if not isinstance(issues, list):
+            raise PageUnreadable("unusable review answer")
+        return issues
 
     async def _invoke(self, llm, messages, config):
         """Call the model. Transient faults are retried; a refused key or model stops the batch (ReadingServiceDown);

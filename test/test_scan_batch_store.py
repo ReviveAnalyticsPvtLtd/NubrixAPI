@@ -1,5 +1,10 @@
 """The real ScanBatchStore against a minimal Supabase client: paging, the batch filter, compare-and-set, delete order."""
+import httpx
+import pytest
+from postgrest import SyncPostgrestClient
+
 from api.services.scanBatchStore import BUCKET, ScanBatchStore
+from utils import slackAlert
 
 
 class Bucket:
@@ -78,3 +83,48 @@ def test_project_photos_go_before_rows_and_a_storage_failure_keeps_the_rows():
     ScanBatchStore(working).removeProject("p1")
     assert working.bucket.removed == ["p1/b-0-x.jpg"]
     assert ("scan_batches", "delete", (), {}) in working.log
+
+
+def storeOver(changed=0, rows=()):
+    """The store on the real query builder, its requests kept instead of sent; a read answers `rows`."""
+    requests = []
+
+    def answer(request):
+        requests.append(request)
+        return httpx.Response(200, json=list(rows), headers={"content-range": f"*/{changed}"})
+
+    return ScanBatchStore(SyncPostgrestClient("http://db.test", http_client=httpx.Client(transport=httpx.MockTransport(answer)))), requests
+
+
+@pytest.mark.parametrize("changed,reviews,batchLeft", [
+    (1, [], True), (0, [None, {"state": "done", "findings": []}], True),  # another copy of the job was first
+    (0, [None, None], False), (0, [], False)])  # confirmed, discarded
+def test_a_review_is_stored_only_while_the_page_waits_for_one(changed, reviews, batchLeft):
+    store, requests = storeOver(changed, [{"page_index": i, "review": r} for i, r in enumerate(reviews)])
+    assert store.saveReview("b1", 3, {"rows": []}) is batchLeft
+    request = requests[0]
+    assert (request.method, dict(request.url.params)) == (
+        "PATCH", {"batch_id": "eq.b1", "page_index": "eq.3", "page_result->review->>state": "eq.waiting"})
+    assert request.headers["prefer"] == "return=minimal,count=exact"
+
+
+def test_reviews_are_read_without_the_rows():
+    store, requests = storeOver()
+    assert store.reviews("b1") == []
+    assert dict(requests[0].url.params) == {"select": "page_index,review:page_result->review", "batch_id": "eq.b1", "order": "page_index.asc"}
+
+
+@pytest.mark.parametrize("value,on", [(b"on", True), (b"off", False), (b"1", False), (None, False), (ConnectionError(), False)])
+def test_the_switch_is_on_only_for_the_word_on(monkeypatch, value, on):
+    class Redis:
+        def get(self, key):
+            assert key == "scan:review"
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(slackAlert, "_redisClient", Redis)
+    assert ScanBatchStore(client=object()).reviewOn() is on

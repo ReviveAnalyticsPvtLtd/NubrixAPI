@@ -15,6 +15,7 @@ class FakeStore:
         self.failRemove = False
         self.usage: list[dict] = []
         self.savedTables: set[tuple[str, str]] = set()
+        self.reviewSwitch = False  # off, so every test that leaves it alone shows today's behaviour
 
     def add(self, projectId="p1", userId="owner-user", state="open", **values) -> str:
         batchId = str(uuid.uuid4())
@@ -132,6 +133,19 @@ class FakeStore:
         page = self.pagesOf.get(batchId, {}).get(index)
         if page is not None:
             page.update(page_result=result, processed=True, unread=unread)
+
+    # the automatic review
+    def reviewOn(self):
+        return self.reviewSwitch
+
+    def reviews(self, batchId):
+        return [{"page_index": p["page_index"], "review": (p["page_result"] or {}).get("review")} for p in self.pages(batchId)]
+
+    def saveReview(self, batchId, index, result):
+        page = self.pagesOf.get(batchId, {}).get(index)
+        if page and (page["page_result"] or {}).get("review", {}).get("state") == "waiting":
+            page["page_result"] = result
+        return any(p["review"] for p in self.reviews(batchId))
 
     # photos
     def uploadPhoto(self, path, data):

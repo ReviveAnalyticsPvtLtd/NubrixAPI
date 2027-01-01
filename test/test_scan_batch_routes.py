@@ -1,5 +1,6 @@
 """The eight Photo-to-Data routes against the contract in the handoff (rev 2, §4 and §7)."""
 import uuid
+from datetime import timedelta
 from unittest.mock import Mock
 
 import fitz
@@ -15,9 +16,9 @@ from api.commons import UserContext
 from api.routers import scanBatch
 from api.services import scanBatchService as serviceModule
 from api.services.dataLoadService import dataLoadService
-from api.services.scanDrafts import placeholderText
+from api.services.scanDrafts import buildDraft, placeholderText
 from nubrix.triggers.tasks import scanBatchTask
-from test.scanFakes import FakeStore
+from test.scanFakes import FakeStore, now
 from utils import exceptionHandler
 from utils.exceptionHandler import CustomException
 
@@ -221,8 +222,6 @@ def test_status_counts_stored_pages(env):
 
 
 def test_status_gives_an_eta_once_a_few_pages_are_read(env):
-    from datetime import timedelta
-    from test.scanFakes import now
     batchId = env.store.add(state="processing", processing_started_at=(now() - timedelta(seconds=30)).isoformat())
     for index in range(6):
         env.store.addPage(batchId, index, processed=index < 3)
@@ -513,3 +512,133 @@ def test_an_oversized_body_is_read_to_its_end_so_the_phone_gets_the_answer():
 
     assert asyncio.run(routes.cappedBody(Streaming(), 2500)) is None
     assert len(sent) == 10  # not cut off at the third chunk: a client still sending would see its connection reset
+
+
+# the automatic review, as the app sees it
+REGISTER = ["Date", "Item", "Qty", "Rate", "Amount"]
+PAGES = [  # the worked example of the design: page 2 is blurred
+    {"rows": [["03/11/26", "Rice", "2", "210", "420"], ["03/11/26", "Tea", "1", "40", "70/-"], ["04/11/26", "Sugar", "1", "1.000", "1.000"]],
+     "doubtful": [[2, 3], [2, 4]],
+     "review": {"state": "done", "findings": [{"row": 1, "col": 4, "problem": "does_not_add_up", "seen": "", "reason": "1 x 40 is 40, not 70/-"}]}},
+    {"rows": [["14/13/26", "Soap", "3", "30", "90"]], "doubtful": [[0, c] for c in range(5)], "review": {"state": "blurred"}},
+    {"rows": [["15/11/26", "Dal", "2", "120", "240"]] * 2, "doubtful": [],
+     "review": {"state": "done", "findings": [
+         {"row": 1, "col": None, "problem": "repeated_row", "seen": "the same twice", "reason": "Row 2 repeats row 1 exactly"}]}},
+]
+WAITING = {"state": "waiting"}
+
+
+def scanned(env, pages=PAGES, on=True, **values):
+    """A ready batch made of these page results, with the review's switch on or off."""
+    env.store.reviewSwitch = on
+    draft = buildDraft(REGISTER, [{"index": i, **page} for i, page in enumerate(pages)]).draft
+    batchId = env.store.add(state="ready", **{"draft": draft, **values})
+    for index, page in enumerate(pages):
+        env.store.addPage(batchId, index, processed=True, page_result=dict(page))
+    return batchId
+
+
+def withReviews(*reviews):
+    return [{**PAGES[2], "review": review} for review in reviews]
+
+
+def ask(env, batchId, what):
+    response = env.client.get(f"{URL}/{batchId}/{what}")
+    assert response.status_code == 200, response.json()
+    return response.json()
+
+
+def test_the_result_carries_the_review(env):
+    batchId = scanned(env)
+    assert ask(env, batchId, "result") == {
+        "batchId": batchId,
+        "columns": REGISTER,
+        "rows": [row for page in PAGES for row in page["rows"]],
+        "provenance": [{"rowIndex": r, "pageIndex": p} for r, p in enumerate([0, 0, 0, 1, 2, 2])],
+        "lowConfidenceCells": [{"rowIndex": r, "colIndex": c} for r, c in [(2, 3), (2, 4), (3, 0), (3, 1), (3, 2), (3, 3), (3, 4)]],
+        "review": {
+            "state": "done",
+            "findings": [
+                {"rowIndex": 1, "colIndex": 4, "problem": "does_not_add_up", "reason": "1 x 40 is 40, not 70/-"},
+                {"rowIndex": 5, "colIndex": None, "problem": "repeated_row", "reason": "Row {row:5} repeats row {row:4} exactly"},
+            ],
+            "pagesNotChecked": [{"pageIndex": 1, "why": "blurred"}],
+        },
+    }
+
+
+def test_the_other_fields_are_the_same_with_and_without_a_review(env):
+    batchId = scanned(env)
+    withReview = {what: ask(env, batchId, what) for what in ("status", "result")}
+    env.store.reviewSwitch = False
+    withReview["status"].pop("reviewState")
+    withReview["result"].pop("review")
+    assert withReview == {what: ask(env, batchId, what) for what in ("status", "result")}
+
+
+def test_with_the_switch_off_both_answers_are_todays(env):
+    batchId = scanned(env, on=False)
+    assert set(ask(env, batchId, "status")) == {"batchId", "state", "pagesProcessed", "pageCount"}
+    assert set(ask(env, batchId, "result")) == {"batchId", "columns", "rows", "provenance", "lowConfidenceCells"}
+
+
+def test_status_tells_when_the_review_ended(env):
+    found = PAGES[2]["review"]
+    for reviews, state in [((found, WAITING), "running"), ((found, {"state": "done", "findings": []}), "done"), ((found, {"state": "failed"}), "incomplete")]:
+        batchId = scanned(env, withReviews(*reviews))
+        assert ask(env, batchId, "status")["reviewState"] == state
+        assert ask(env, batchId, "result")["review"]["state"] == state
+
+
+def test_the_field_comes_back_after_redis_was_away(env, monkeypatch):
+    # the app keeps polling when the field goes missing after "running"
+    batchId = scanned(env, withReviews(WAITING))
+    monkeypatch.setattr(env.store, "reviewOn", Mock(side_effect=[True, False, True]))
+    assert [ask(env, batchId, "status").get("reviewState") for _ in range(3)] == ["running", None, "running"]
+
+
+def test_a_review_nobody_finishes_ends_after_five_minutes(env):
+    batchId = scanned(env, withReviews(PAGES[2]["review"], WAITING), updated_at=(now() - timedelta(minutes=6)).isoformat())
+    assert ask(env, batchId, "status")["reviewState"] == "incomplete"
+    review = ask(env, batchId, "result")["review"]
+    assert (review["state"], len(review["findings"]), review["pagesNotChecked"]) == ("incomplete", 1, [{"pageIndex": 1, "why": "failed"}])
+
+
+def test_a_scan_without_reviews_has_no_new_field(env):
+    batchId = scanned(env, [{k: v for k, v in page.items() if k != "review"} for page in PAGES])
+    assert "reviewState" not in ask(env, batchId, "status") and "review" not in ask(env, batchId, "result")
+
+
+@pytest.mark.parametrize("state", ["open", "queued", "processing", "failed", "confirming", "confirmed"])
+def test_status_does_not_look_at_reviews_before_ready(env, monkeypatch, state):
+    looked = Mock(side_effect=AssertionError("looked"))
+    monkeypatch.setattr(env.store, "reviewOn", looked)
+    monkeypatch.setattr(env.store, "reviews", looked)
+    batchId = scanned(env)
+    env.store.batches[batchId]["state"] = state
+    assert set(ask(env, batchId, "status")) == {"batchId", "state", "pagesProcessed", "pageCount"} | ({"reason"} if state == "failed" else set())
+    looked.assert_not_called()
+
+
+@pytest.mark.parametrize("reviews", [
+    Mock(side_effect=RuntimeError("database hiccup")),
+    Mock(return_value=[{"page_index": 0, "review": {"state": "done", "findings": [{"row": 0}]}}])])
+def test_a_broken_review_never_breaks_status_or_result(env, monkeypatch, reviews):
+    batchId = scanned(env)
+    monkeypatch.setattr(env.store, "reviews", reviews)
+    assert ask(env, batchId, "status")["state"] == "ready"
+    result = ask(env, batchId, "result")
+    assert len(result["rows"]) == 6 and "review" not in result
+
+
+def test_confirm_works_while_the_review_is_running(env):
+    batchId = scanned(env, withReviews(WAITING))
+    assert ask(env, batchId, "status")["reviewState"] == "running"
+    assert env.client.post(f"{URL}/{batchId}/confirm", json=BODY).status_code == 201
+    assert env.store.pagesOf[batchId][0]["page_result"] is None
+
+
+def test_the_photo_value_is_not_sent(env):
+    batchId = scanned(env)
+    for what in ("status", "result"):
+        assert "the same twice" not in env.client.get(f"{URL}/{batchId}/{what}").text

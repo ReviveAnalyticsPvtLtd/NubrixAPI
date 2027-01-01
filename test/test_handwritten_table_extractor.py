@@ -1,11 +1,12 @@
 """Reading a register page: header mode, continuation mode, cut-off replies and an unreachable model."""
 import asyncio
+import hashlib
 import json
 
 import pytest
 
 from nubrix.components import handwrittenTableExtractor as module
-from nubrix.components.handwrittenTableExtractor import HandwrittenTableExtractor, PageUnreadable, ReadingServiceDown
+from nubrix.components.handwrittenTableExtractor import HandwrittenTableExtractor, PageUnreadable, ReadingServiceDown, modelRefused
 
 SETTINGS = {"model": "m", "maxTokens": 100, "maxRetries": 1, "retryDelay": 0, "maxConcurrency": 2, "dailyPageLimit": 600}
 
@@ -16,7 +17,7 @@ class Reply:
 
 
 class FakeLlm:
-    """Answers each call from `replies` in turn; an Exception reply is raised. Records token limits and messages."""
+    """Answers each call from `replies` in turn; an Exception reply is raised. Records token limits, bound settings and messages."""
 
     def __init__(self, replies):
         self.replies = list(replies)
@@ -27,7 +28,8 @@ class FakeLlm:
         self.tokens.append(max_tokens)
         return self
 
-    def bind(self, **_):
+    def bind(self, **kwargs):
+        self.bound = kwargs
         return self
 
     async def ainvoke(self, messages, config=None):
@@ -130,3 +132,52 @@ def test_an_unreadable_page_logs_why(monkeypatch):
     with pytest.raises(PageUnreadable):
         read(FakeLlm([ValueError("image could not be processed")]))
     assert "image could not be processed" in logged[0]
+
+
+# the automatic review of a read page
+def review(llm, columns=("Item", "Qty"), rows=(("Tea", "7"),)):
+    extractor = HandwrittenTableExtractor(llmFactory=llm.factory, settings=SETTINGS)
+    return asyncio.run(extractor.reviewPage("aGVsbG8=", list(columns), [list(r) for r in rows]))
+
+
+def test_a_review_sends_the_table_then_the_photo_with_the_tested_settings():
+    llm = FakeLlm(['{"issues": []}'])
+    assert review(llm, ["Item", "Item  2"], [["Tea\nmasala", "7"], ["Rice", ""]]) == []
+    system, human = llm.messages[0]
+    assert human.content[0]["text"] == "The table:\nrow\tItem\tItem  2\nr1\tTea masala\t7\nr2\tRice\t"   # both spaces stay
+    assert human.content[1]["image_url"]["url"] == "data:image/jpeg;base64,aGVsbG8="
+    assert hashlib.sha256(system.content.encode()).hexdigest() == "7d0d375f234b29afdd9bb9b4f7f73ae07d65f795fc5102353aab1031f236a75d"
+    assert llm.bound == {"response_mime_type": "application/json", "response_json_schema": module.REVIEW_SCHEMA,
+                         "thinking_level": "low", "timeout": 60, "max_retries": 1}
+    assert llm.tokens == [100]
+
+
+@pytest.mark.parametrize("reply", ["not json", "[]", '{"issues": "none"}', ""])
+def test_an_unusable_review_answer_is_not_asked_for_again(reply):
+    llm = FakeLlm([reply])
+    with pytest.raises(PageUnreadable):
+        review(llm)
+    assert len(llm.messages) == 1
+
+
+@pytest.mark.parametrize("text,refused", [
+    ("503 UNAVAILABLE", False), ("504 Deadline exceeded", False), ("400 API key not valid", True),
+    ("429 Your prepayment credits are depleted. Please manage your project and billing.", True),
+    ("402 RESOURCE_EXHAUSTED. Your prepayment credits are depleted.", True),
+    ("429 You exceeded your current quota, please check your plan and billing details.", True)])
+def test_a_refusal_is_told_from_a_page_that_keeps_failing(text, refused):
+    with pytest.raises(ReadingServiceDown) as down:
+        review(FakeLlm([RuntimeError(text)] * 2))
+    assert modelRefused(down.value) is refused
+
+
+def test_the_review_settings_reach_the_request(monkeypatch):
+    from utils.llm import getGenaiLlm
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    llm = FakeLlm(['{"issues": []}'])
+    review(llm)
+    bound = getGenaiLlm(model="gemini-3.8-flash", max_tokens=16384).bind(**llm.bound)
+    config = bound.bound._prepare_request(llm.messages[0], **bound.kwargs)["config"]
+    assert config.thinking_config.thinking_level.value == "LOW"
+    assert (config.http_options.timeout, config.http_options.retry_options.attempts) == (60000, 1)
+    assert (config.max_output_tokens, config.response_mime_type, config.response_json_schema) == (16384, "application/json", module.REVIEW_SCHEMA)

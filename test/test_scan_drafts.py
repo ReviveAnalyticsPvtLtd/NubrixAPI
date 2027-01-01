@@ -1,10 +1,12 @@
 """Draft building from read pages, and the confirm payload's checks and table frame."""
 import math
+from datetime import datetime, timezone
 
 import pytest
 
 from api.services import scanDrafts
-from api.services.scanDrafts import ConfirmRefused, buildDraft, confirmFrame, pageRows, placeholderText, validateConfirm
+from api.services.scanDrafts import (ConfirmRefused, buildDraft, confirmFrame, pageFindings, pageRows, placeholderText,
+                                     reviewAnswer, reviewSecondsLeft, validateConfirm)
 
 
 def test_page_rows_turn_every_cell_into_text():
@@ -271,3 +273,110 @@ def test_sharpness_tells_a_page_in_focus_from_one_out_of_focus_or_smeared():
     assert sharp[0] >= 8 and sharp[1] <= 3
     assert defocused[0] < 8
     assert smeared[1] > 3
+
+
+# the automatic review: which findings are kept, and where they point in the whole table
+COLS, ROWS = ["Item", "Qty", "Amount"], [["Tea", "7", "420/-"], ["Rice", "2", "80"]]
+
+
+def issue(**k):
+    return {"row": "r1", "column": "Qty", "problem": "misread", "seen": "2", "reason": "Photo shows 2, not 7", **k}
+
+
+def test_a_finding_names_the_cell_by_its_place_on_the_page():
+    assert pageFindings(COLS, ROWS, [issue()]) == [{"row": 0, "col": 1, "problem": "misread", "seen": "2", "reason": "Photo shows 2, not 7"}]
+
+
+def test_a_finding_without_a_column_means_the_whole_row():
+    assert pageFindings(COLS, ROWS, [issue(row="r2", column="", problem="repeated_row", seen="")])[0]["col"] is None
+
+
+@pytest.mark.parametrize("bad", [
+    issue(row="r3"), issue(row="r0", seen="5"), issue(row="2"), issue(column="Rate"),
+    issue(row="r" + "9" * 5000), issue(seen="2\x00"), issue(problem="\x00"), issue(reason="2\x00, not 7"), issue(reason="\ud800"),   # Python or the database refuses these
+    issue(column="Amount", seen="Rs. 420"),            # the photo says what the table says
+    issue(reason="  "), issue(reason="{}"), {"row": "r1"}, "text", issue(seen=None)])
+def test_a_finding_that_cannot_be_used_is_dropped(bad):
+    assert pageFindings(COLS, ROWS, [bad, issue()]) == pageFindings(COLS, ROWS, [issue()])
+
+
+@pytest.mark.parametrize("cell,seen,same", [
+    ("98765 43211", "9876543211", True), ("-", "—", True), ("9/11/26", "09/11/2026", True), ("Tea", "TEA", True),
+    ("007", "007", True), ("007", "7", False)])
+def test_a_misread_is_dropped_when_the_photo_value_would_be_stored_the_same(cell, seen, same):
+    assert (pageFindings(COLS, [["Tea", cell, "80"]], [issue(seen=seen)]) == []) is same
+
+
+def test_only_a_misread_is_dropped_for_an_equal_value():
+    assert len(pageFindings(COLS, ROWS, [issue(problem="does_not_add_up", seen="7")])) == 1
+
+
+def test_braces_in_a_reason_are_left_out_because_the_server_marks_rows_with_them():
+    assert pageFindings(COLS, ROWS, [issue(reason="{row:5} is {2}")])[0]["reason"] == "row:5 is 2"
+
+
+def test_a_reason_is_one_line_of_at_most_160_characters():
+    assert pageFindings(COLS, ROWS, [issue(reason="a\n" + "b" * 300)])[0]["reason"] == ("a " + "b" * 300)[:160]
+
+
+def test_a_heading_with_a_line_break_is_still_found():
+    assert pageFindings(["Item\nname", "Qty", "Amount"], ROWS, [issue(column="Item name", seen="")])[0]["col"] == 0
+
+
+@pytest.mark.parametrize("heading,col", [("Item name", 0), ("Item  name", 1)])
+def test_headings_that_differ_only_in_spaces_are_told_apart(heading, col):
+    assert pageFindings(["Item name", "Item  name", "Amount"], ROWS, [issue(column=heading, seen="")])[0]["col"] == col
+
+
+PLACES = [{"rowIndex": r, "pageIndex": p} for r, p in enumerate([0, 0, 0, 1, 2, 2])]
+
+
+def done(*f):
+    return {"state": "done", "findings": list(f)}
+
+
+REPEATED = {"row": 1, "col": None, "problem": "repeated_row", "seen": "", "reason": "Row 2 repeats row 1 exactly"}
+
+
+def test_findings_and_the_rows_they_name_are_moved_to_their_place_in_the_table():
+    answer = reviewAnswer([{"page_index": 0, "review": done()}, {"page_index": 1, "review": {"state": "blurred"}},
+                           {"page_index": 2, "review": done(REPEATED)}], PLACES, late=False)
+    assert answer == {"state": "done",
+        "findings": [{"rowIndex": 5, "colIndex": None, "problem": "repeated_row", "reason": "Row {row:5} repeats row {row:4} exactly"}],
+        "pagesNotChecked": [{"pageIndex": 1, "why": "blurred"}]}
+
+
+@pytest.mark.parametrize("text,shown", [
+    ("Row 225 for Anil is missing after row 2", "Row 225 for Anil is missing after row {row:5}"),   # 225 is a bill
+    ("Rows 1 and 2 are the same", "Rows {row:4} and {row:5} are the same"),
+    ("Rows 1 to 2 are the same", "Rows {row:4} to {row:5} are the same"), ("Rows 1-2 are the same", "Rows {row:4}-{row:5} are the same"),
+    ("Photo has row 2/11/26 Ramesh after row 1", "Photo has row 2/11/26 Ramesh after row {row:4}"),   # a date
+    ("Row 2.5 kg is missing", "Row 2.5 kg is missing"), ("Row 2. Check it", "Row {row:5}. Check it"),
+    ("In row 2, 1 x 47 is 47", "In row {row:5}, 1 x 47 is 47"),   # only "rows" takes a list
+    ("3 x 40 is 120, not 150", "3 x 40 is 120, not 150")])
+def test_only_numbers_of_rows_on_that_page_are_replaced(text, shown):
+    assert reviewAnswer([{"page_index": 2, "review": done({**REPEATED, "reason": text})}], PLACES, False)["findings"][0]["reason"] == shown
+
+
+@pytest.mark.parametrize("states,late,state", [
+    (["done", "waiting"], False, "running"), (["done", "waiting"], True, "incomplete"),
+    (["failed", "waiting"], False, "running"), (["done", "failed"], False, "incomplete"),
+    (["blurred", "other_register"], False, "done")])
+def test_the_state_of_the_whole_review(states, late, state):
+    assert reviewAnswer([{"page_index": i, "review": {"state": s}} for i, s in enumerate(states)], PLACES, late)["state"] == state
+
+
+def test_a_page_that_never_finished_is_listed_as_failed_only_when_late():
+    page = [{"page_index": 0, "review": {"state": "waiting"}}]
+    assert reviewAnswer(page, PLACES, False)["pagesNotChecked"] == []
+    assert reviewAnswer(page, PLACES, True)["pagesNotChecked"] == [{"pageIndex": 0, "why": "failed"}]
+
+
+def test_no_review_at_all_gives_nothing():
+    assert reviewAnswer([{"page_index": 0, "review": None}], PLACES, True) is None
+
+
+def test_the_time_left_counts_from_the_moment_the_batch_was_ready():
+    at = datetime(2027, 1, 1, 10, 0, tzinfo=timezone.utc)
+    assert reviewSecondsLeft("2027-01-01T09:59:00Z", at) == 240
+    assert reviewSecondsLeft("2027-01-01T09:50:00+00:00", at) < 0
