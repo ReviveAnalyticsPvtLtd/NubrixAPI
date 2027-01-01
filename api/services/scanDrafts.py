@@ -32,6 +32,7 @@ _DAY_FIRST = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})")
 _LEADING_ZERO = re.compile(r"0\d+")  # 007, 05: a code or a count written with its zeros, kept as text
 REVIEW_WITHIN_SECONDS = 300  # from the moment the draft is ready; after that nobody waits for the review any more
 _REASON_LENGTH = 160
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # a NUL or half a character: the database refuses the whole page for one
 # "row 4", "rows 4, 5 and 6", "rows 4-6". A number that goes on as a date (2/11/26) or a decimal (2.5 kg) names no row
 _ROW_NUMBER = r"\d+(?!\d|[./]\d)"
 _ROWS_NAMED = re.compile(rf"\brow\s+{_ROW_NUMBER}(?!-\d)|\brows\s+{_ROW_NUMBER}(?:(?:\s*,\s*|\s+and\s+|\s*&\s*|\s+to\s+|\s*-\s*){_ROW_NUMBER})*",
@@ -205,18 +206,18 @@ def _columnOf(columns: list[str], heading: str) -> int | None:
 def pageFindings(columns: list[str], rows: list[list[str]], issues: list) -> list[dict]:
     """What the model wants checked on one page, as {"row", "col", "problem", "seen", "reason"} counted within the page;
     `col` is None for a whole row. Left out: a row or heading that does not exist, a "misread" whose photo value is
-    what the table says, and an item of the wrong shape or without a reason."""
+    what the table says, and an item of the wrong shape, without a reason or with text the database refuses."""
     findings = []
     for issue in issues:
         fields = [issue.get(k) for k in ("row", "column", "problem", "seen", "reason")] if isinstance(issue, dict) else [None]
         if not all(isinstance(v, str) for v in fields):
             continue
         named, heading, problem, seen, reason = fields
-        match = re.fullmatch(r"r(\d+)", named.strip())
+        match = re.fullmatch(r"r(\d{1,4})", named.strip())
         row = int(match[1]) - 1 if match else -1
         col = _columnOf(columns, heading) if heading else None
-        reason = " ".join(reason.split())[:_REASON_LENGTH]
-        if not 0 <= row < len(rows) or (heading and col is None) or not reason:
+        reason = " ".join(re.sub("[{}]", "", reason).split())[:_REASON_LENGTH]  # {row:N} is the server's own mark
+        if not 0 <= row < len(rows) or (heading and col is None) or not reason or _UNSTORABLE.search(problem + seen + reason):
             continue
         if problem == "misread" and col is not None and seen.strip() and _asStored(seen) == _asStored(rows[row][col]):
             continue

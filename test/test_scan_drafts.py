@@ -292,11 +292,27 @@ def test_a_finding_without_a_column_means_the_whole_row():
 
 
 @pytest.mark.parametrize("bad", [
-    issue(row="r3"), issue(row="r0"), issue(row="2"), issue(column="Rate"),
+    issue(row="r3"), issue(row="r0", seen="5"), issue(row="2"), issue(column="Rate"),
+    issue(row="r" + "9" * 5000), issue(seen="2\x00"), issue(problem="\x00"), issue(reason="2\x00, not 7"), issue(reason="\ud800"),   # Python or the database refuses these
     issue(column="Amount", seen="Rs. 420"),            # the photo says what the table says
-    issue(reason="  "), {"row": "r1"}, "text", issue(seen=None)])
+    issue(reason="  "), issue(reason="{}"), {"row": "r1"}, "text", issue(seen=None)])
 def test_a_finding_that_cannot_be_used_is_dropped(bad):
     assert pageFindings(COLS, ROWS, [bad, issue()]) == pageFindings(COLS, ROWS, [issue()])
+
+
+@pytest.mark.parametrize("cell,seen,same", [
+    ("98765 43211", "9876543211", True), ("-", "—", True), ("9/11/26", "09/11/2026", True), ("Tea", "TEA", True),
+    ("007", "007", True), ("007", "7", False)])
+def test_a_misread_is_dropped_when_the_photo_value_would_be_stored_the_same(cell, seen, same):
+    assert (pageFindings(COLS, [["Tea", cell, "80"]], [issue(seen=seen)]) == []) is same
+
+
+def test_only_a_misread_is_dropped_for_an_equal_value():
+    assert len(pageFindings(COLS, ROWS, [issue(problem="does_not_add_up", seen="7")])) == 1
+
+
+def test_braces_in_a_reason_are_left_out_because_the_server_marks_rows_with_them():
+    assert pageFindings(COLS, ROWS, [issue(reason="{row:5} is {2}")])[0]["reason"] == "row:5 is 2"
 
 
 def test_a_reason_is_one_line_of_at_most_160_characters():
