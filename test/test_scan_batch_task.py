@@ -451,6 +451,13 @@ def test_a_failed_send_leaves_the_batch_ready(monkeypatch):
     assert store.batches[batchId]["state"] == "ready"
 
 
+def test_a_batch_that_did_not_become_ready_sends_no_job(monkeypatch):
+    move = FakeStore.move
+    monkeypatch.setattr(FakeStore, "move", lambda self, batchId, states, values: values["state"] != "ready" and move(self, batchId, states, values))
+    store, batchId, sent = scanned(monkeypatch, on=True)
+    assert (store.batches[batchId]["state"], sent) == ("processing", [])
+
+
 def test_a_failed_batch_sends_no_job(monkeypatch):
     store, batchId, sent = scanned(monkeypatch, on=True, answers={0: SALES, 1: PageUnreadable(), 2: PageUnreadable()})
     assert (store.batches[batchId]["state"], sent) == ("failed", [])
