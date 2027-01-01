@@ -14,6 +14,7 @@ __all__ = [
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 
 import pandas as pd
 
@@ -33,6 +34,7 @@ _LEADING_ZERO = re.compile(r"0\d+")  # 007, 05: a code or a count written with i
 REVIEW_WITHIN_SECONDS = 300  # from the moment the draft is ready; after that nobody waits for the review any more
 _REASON_LENGTH = 160
 _LOOK = "Check this {} against the photo."  # instead of a reason that says what the photo shows: the model often invents that
+_LOST_ROW = "One or more rows may be missing {}. Check the photo."
 _NAMES_PHOTO = re.compile(r"\b(?:photo|picture|image)", re.IGNORECASE)
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # a NUL or half a character: the database refuses the whole page for one
 # "row 4", "rows 4, 5 and 6", "rows 4-6". A number that goes on as a date (2/11/26) or a decimal (2.5 kg) names no row
@@ -212,11 +214,27 @@ def _claimsPhoto(finding: dict, cell: str) -> bool:
             or finding["problem"] in ("missing_value", "spelling") and finding["seen"].strip() not in ("", cell.strip()))
 
 
-def pageFindings(columns: list[str], rows: list[list[str]], issues: list) -> list[dict]:
+def _lostRows(rows: list[list[str]], photoRows) -> list[dict]:
+    """A finding for each place where the photo has more rows than the table, on the row above the gap, or on the page's
+    first row when the gap is above it. Rows are compared by their first two written values, so a misread one costs only its
+    place: a gap needs one row more on the photo, not a row that differs."""
+    def named(row) -> tuple:
+        return tuple([_asStored(v) for v in row if isinstance(v, str) and v.strip()][:2])
+
+    onPhoto = [name for row in (photoRows if isinstance(photoRows, list) else []) if isinstance(row, list) and (name := named(row))]
+    steps = SequenceMatcher(None, [named(row) for row in rows], onPhoto, autojunk=False).get_opcodes()
+    return [{"row": max(above, 1) - 1, "col": None, "problem": "missing_row", "seen": "",
+             "reason": _LOST_ROW.format(f"below row {above}" if above else "above row 1")}
+            for _, top, above, start, end in steps if end - start > above - top]
+
+
+def pageFindings(columns: list[str], rows: list[list[str]], issues: list, photoRows=None) -> list[dict]:
     """What the model wants checked on one page, as {"row", "col", "problem", "seen", "reason"} counted within the page;
     `col` is None for a whole row. Left out: a row or heading that does not exist, a "misread" whose photo value is
-    what the table says, and an item of the wrong shape, without a reason or with text the database refuses.
-    A reason that says what the photo shows is replaced; `seen` keeps the value and never goes to the app."""
+    what the table says, a missing value where nothing is blank, and an item of the wrong shape, without a reason or with
+    text the database refuses.
+    A reason that says what the photo shows is replaced; `seen` keeps the value and never goes to the app.
+    `photoRows` are the rows the model sees on the photo; those the table lacks are added as "missing_row"."""
     findings = []
     for issue in issues:
         fields = [issue.get(k) for k in ("row", "column", "problem", "seen", "reason")] if isinstance(issue, dict) else [None]
@@ -231,13 +249,15 @@ def pageFindings(columns: list[str], rows: list[list[str]], issues: list) -> lis
             continue
         if problem == "misread" and col is not None and seen.strip() and _asStored(seen) == _asStored(rows[row][col]):
             continue
+        if problem == "missing_value" and (col is None or _asStored(rows[row][col]) != ""):
+            continue  # nothing is blank there: the model means a row the table lacks, which _lostRows reports with its place
         findings.append({"row": row, "col": col, "problem": problem, "seen": seen, "reason": reason})
     misread = {(f["row"], f["col"]) for f in findings if f["problem"] == "misread"}
     for f in findings:
         # every reason of a misread cell: a second one speaks of the value on the photo too, not of the one in the table
         if (f["row"], f["col"]) in misread or _claimsPhoto(f, "" if f["col"] is None else rows[f["row"]][f["col"]]):
             f["reason"] = _LOOK.format("row" if f["col"] is None else "cell")
-    return findings
+    return findings + _lostRows(rows, photoRows)
 
 
 def reviewSecondsLeft(readyAt: str, now: datetime | None = None) -> float:

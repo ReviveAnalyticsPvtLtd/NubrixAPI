@@ -140,13 +140,15 @@ def review(llm, columns=("Item", "Qty"), rows=(("Tea", "7"),)):
     return asyncio.run(extractor.reviewPage("aGVsbG8=", list(columns), [list(r) for r in rows]))
 
 
-def test_a_review_sends_the_table_then_the_photo_with_the_tested_settings():
-    llm = FakeLlm(['{"issues": []}'])
-    assert review(llm, ["Item", "Item  2"], [["Tea\nmasala", "7"], ["Rice", ""]]) == []
+def test_a_review_sends_the_photo_before_the_table_with_the_tested_settings():
+    """The table first made the model repeat it as the rows of the photo, so a lost row stayed unseen."""
+    answer = {"photoRows": [["Tea", "7"]], "issues": []}
+    llm = FakeLlm([json.dumps(answer)])
+    assert review(llm, ["Item", "Item  2"], [["Tea\nmasala", "7"], ["Rice", ""]]) == answer
     system, human = llm.messages[0]
-    assert human.content[0]["text"] == "The table:\nrow\tItem\tItem  2\nr1\tTea masala\t7\nr2\tRice\t"   # both spaces stay
-    assert human.content[1]["image_url"]["url"] == "data:image/jpeg;base64,aGVsbG8="
-    assert hashlib.sha256(system.content.encode()).hexdigest() == "7d0d375f234b29afdd9bb9b4f7f73ae07d65f795fc5102353aab1031f236a75d"
+    assert human.content[1]["text"] == "The table:\nrow\tItem\tItem  2\nr1\tTea masala\t7\nr2\tRice\t"   # both spaces stay
+    assert human.content[0]["image_url"]["url"] == "data:image/jpeg;base64,aGVsbG8="
+    assert hashlib.sha256(system.content.encode()).hexdigest() == "db3e8eed1a9667726bcd5a5b2dddf8b21a2318486a6bcc3ef74841c691cd556a"
     assert llm.bound == {"response_mime_type": "application/json", "response_json_schema": module.REVIEW_SCHEMA,
                          "thinking_level": "low", "timeout": 60, "max_retries": 1}
     assert llm.tokens == [100]
