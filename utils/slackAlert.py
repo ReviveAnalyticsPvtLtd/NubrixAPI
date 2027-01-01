@@ -25,6 +25,7 @@ _localQuietUntil: dict[str, float] = {}
 
 
 def _redisClient() -> redis.Redis:
+    # Also used by ScanBatchStore.reviewOn: the scan calls `status` and `result` wait for it and need these short limits.
     # No retries: redis-py's default retries with backoff would hold a failing request for ~12 s.
     return redis.Redis(
         host=os.environ.get("REDIS_HOST", "localhost"),
