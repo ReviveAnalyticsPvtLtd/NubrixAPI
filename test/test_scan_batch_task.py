@@ -700,3 +700,6 @@ def test_reviews_have_their_own_queue_and_worker():
     listening = {s: config[s]["command"] for s in config.sections() if "scan-reviews" in config[s].get("command", "")}
     assert list(listening) == ["program:celery-reviews"]
     assert "-Q scan-reviews -n reviews@%%h" in listening["program:celery-reviews"]
+    assert "--prefetch-multiplier=1 " in listening["program:celery-reviews"]
+    # supervisord stops one program after another, the main worker last: a review must not hold up billing and email
+    assert config["program:celery-reviews"]["stopwaitsecs"] == "1"
