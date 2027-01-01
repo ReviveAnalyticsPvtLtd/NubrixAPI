@@ -466,7 +466,7 @@ def test_a_failed_batch_sends_no_job(monkeypatch):
 # the automatic review, the job
 HEADINGS, ROWS = ["Item", "Qty"], [["Tea", "7"], ["Rice", "2"]]
 ISSUE = {"row": "r2", "column": "Qty", "problem": "misread", "seen": "3", "reason": "Photo shows 3, not 2"}
-FOUND = {"row": 1, "col": 1, "problem": "misread", "seen": "3", "reason": "Photo shows 3, not 2"}
+FOUND = {"row": 1, "col": 1, "problem": "misread", "seen": "3", "reason": "Check this cell against the photo."}
 
 
 def reviewable(store, count, headings=HEADINGS, reviews=None, **values):

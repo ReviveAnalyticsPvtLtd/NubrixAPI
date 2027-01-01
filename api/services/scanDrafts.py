@@ -32,6 +32,8 @@ _DAY_FIRST = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})")
 _LEADING_ZERO = re.compile(r"0\d+")  # 007, 05: a code or a count written with its zeros, kept as text
 REVIEW_WITHIN_SECONDS = 300  # from the moment the draft is ready; after that nobody waits for the review any more
 _REASON_LENGTH = 160
+_LOOK = "Check this {} against the photo."  # instead of a reason that says what the photo shows: the model often invents that
+_NAMES_PHOTO = re.compile(r"\b(?:photo|picture|image)", re.IGNORECASE)
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # a NUL or half a character: the database refuses the whole page for one
 # "row 4", "rows 4, 5 and 6", "rows 4-6". A number that goes on as a date (2/11/26) or a decimal (2.5 kg) names no row
 _ROW_NUMBER = r"\d+(?!\d|[./]\d)"
@@ -203,10 +205,18 @@ def _columnOf(columns: list[str], heading: str) -> int | None:
     return collapsed.index(heading) if heading in collapsed else None
 
 
+def _claimsPhoto(finding: dict, cell: str) -> bool:
+    """The reason says what the photo shows, and not only something the owner can check in the table. In a missing value or
+    a misspelling a `seen` unlike the cell tells so; in the other kinds `seen` often holds a value of the table."""
+    return (bool(_NAMES_PHOTO.search(finding["reason"]))
+            or finding["problem"] in ("missing_value", "spelling") and finding["seen"].strip() not in ("", cell.strip()))
+
+
 def pageFindings(columns: list[str], rows: list[list[str]], issues: list) -> list[dict]:
     """What the model wants checked on one page, as {"row", "col", "problem", "seen", "reason"} counted within the page;
     `col` is None for a whole row. Left out: a row or heading that does not exist, a "misread" whose photo value is
-    what the table says, and an item of the wrong shape, without a reason or with text the database refuses."""
+    what the table says, and an item of the wrong shape, without a reason or with text the database refuses.
+    A reason that says what the photo shows is replaced; `seen` keeps the value and never goes to the app."""
     findings = []
     for issue in issues:
         fields = [issue.get(k) for k in ("row", "column", "problem", "seen", "reason")] if isinstance(issue, dict) else [None]
@@ -222,6 +232,11 @@ def pageFindings(columns: list[str], rows: list[list[str]], issues: list) -> lis
         if problem == "misread" and col is not None and seen.strip() and _asStored(seen) == _asStored(rows[row][col]):
             continue
         findings.append({"row": row, "col": col, "problem": problem, "seen": seen, "reason": reason})
+    misread = {(f["row"], f["col"]) for f in findings if f["problem"] == "misread"}
+    for f in findings:
+        # every reason of a misread cell: a second one speaks of the value on the photo too, not of the one in the table
+        if (f["row"], f["col"]) in misread or _claimsPhoto(f, "" if f["col"] is None else rows[f["row"]][f["col"]]):
+            f["reason"] = _LOOK.format("row" if f["col"] is None else "cell")
     return findings
 
 
