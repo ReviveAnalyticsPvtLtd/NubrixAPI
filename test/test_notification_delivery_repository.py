@@ -297,8 +297,11 @@ def test_collectHealthReturnsAggregateWithoutRecipientData():
     assert "next_attempt_at <= %s" in query
     assert "from public.billing_events" in query
     assert "event_status = 'committed'" in query
+    assert query.count("terminal_at > %s::timestamptz - interval '24 hours'") == 2
     assert '"unbridgedbillingintents"' in query
     assert params == (
+        NOW.isoformat(),
+        NOW.isoformat(),
         NOW.isoformat(),
         NOW.isoformat(),
         NOW.isoformat(),

@@ -265,9 +265,8 @@ class BillingMetricsService:
                 "threshold": _NOTIFICATION_FAILURE_RATE_THRESHOLD,
                 "actualValue": round(notificationFailureRate, 4),
                 "message": (
-                    "Notification terminal failure rate "
-                    f"{notificationFailureRate:.1%} exceeds threshold "
-                    f"{_NOTIFICATION_FAILURE_RATE_THRESHOLD:.1%}"
+                    f"{terminalFailures} of {terminalTotal} emails that finished in the last 24 hours failed "
+                    f"({notificationFailureRate:.1%}), over the limit of {_NOTIFICATION_FAILURE_RATE_THRESHOLD:.1%}"
                 ),
             })
 

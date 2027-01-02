@@ -139,6 +139,7 @@ def test_notification_terminal_failure_rate_uses_terminal_outcomes(
 
     assert failureAlert["actualValue"] == 0.2
     assert failureAlert["threshold"] == 0.1
+    assert failureAlert["message"].startswith("2 of 10 emails that finished in the last 24 hours failed (20.0%)")
 
 
 def _quietHealth(**overrides):

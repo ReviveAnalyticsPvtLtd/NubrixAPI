@@ -10,7 +10,7 @@ _APP_SETTINGS = {
     "CREDIT_USAGE_SPOOL_DIR", "DASHBOARD_BASE_URL", "DOMAIN_FILE_URL", "FILE_URL",
     "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "LOGTAIL_HOST",
     "NOTIFICATION_DISPATCH_ENABLED", "NOTIFICATION_RECONCILIATION_ENABLED", "PRICING_PROXY_SECRET",
-    "SLACK_ALERT_WEBHOOK_URL",
+    "SLACK_ALERT_BOT_TOKEN", "SLACK_ALERT_CHANNEL", "SLACK_ALERT_TAG", "SLACK_ALERT_TAG_CREDITS",
     "SUBSCRIPTION_EDITABLE_CHECKOUT_ENABLED", "SUBSCRIPTION_MODEL_PHASE", "SUPABASE_ANON_KEY",
     "SUPABASE_KEY_OLD", "TRIAL_EXPIRY_EMAIL_MODE", "USER_ERASURE_HMAC_SECRET", "WEB_WORKERS",
 }
@@ -155,21 +155,46 @@ def _dashboardLocksInProcess():
     dashboardLock._client = saved
 
 
-SLACK_TEST_WEBHOOK = "https://hooks.slack.test/services/T0/B0/x"
-
-
 class _FakeAlertRedis:
     def __init__(self, keys, state):
         self.keys, self.state = keys, state
 
-    def set(self, key, value, nx=False, ex=None):
+    def _connect(self):
         if self.state["brokenRedis"]:
             import redis
             raise redis.ConnectionError("down")
+
+    def set(self, key, value, nx=False, ex=None):
+        self._connect()
         if nx and key in self.keys:
             return None
         self.keys[key] = ex
+        self.state["values"][key] = value
         return True
+
+    def get(self, key):
+        self._connect()
+        return self.state["values"][key].encode() if key in self.keys else None
+
+    def delete(self, key):
+        self._connect()
+        return int(self.keys.pop(key, None) is not None)
+
+    def hset(self, key, field, value):
+        self._connect()
+        self.state["open"][field] = value if isinstance(value, bytes) else value.encode()
+
+    def hget(self, key, field):
+        self._connect()
+        return self.state["open"].get(field)
+
+    def hdel(self, key, field):
+        self._connect()
+        return int(self.state["open"].pop(field, None) is not None)
+
+    def hgetall(self, key):
+        self._connect()
+        return {field.encode(): value for field, value in self.state["open"].items()}
 
     def close(self):
         pass
@@ -179,18 +204,26 @@ class _FakeAlertRedis:
 def slackAlerts(monkeypatch):
     """Records Slack alert posts instead of sending them; Redis keys live in a dict.
 
-    Returns (posts, keys, state): posts are (url, {"text": ...}); set state["statuses"] to a list of
-    HTTP answers to return in turn (default 200), state["brokenRedis"] to make Redis fail.
+    Returns (posts, keys, state): posts are {"text", "thread"}, where thread is None for a new message, and the
+    n-th post gets the Slack message ID "ts-n". Put errors in state["errors"] to fail the next posts, and set
+    state["brokenRedis"] to make Redis fail. `keys.clear()` lets every
+    interval pass.
     """
     import utils.slackAlert as slackAlert
     posts, keys = [], {}
-    state = {"brokenRedis": False, "statuses": []}
+    state = {"brokenRedis": False, "errors": [], "open": {}, "values": {}}
 
-    def fakePost(url, text):
-        posts.append((url, {"text": text}))
-        return state["statuses"].pop(0) if state["statuses"] else 200
+    def fakePost(text, thread=None):
+        posts.append({"text": text, "thread": thread})
+        if state["errors"]:
+            raise state["errors"].pop(0)
+        return f"ts-{len(posts)}"
 
-    monkeypatch.setenv("SLACK_ALERT_WEBHOOK_URL", SLACK_TEST_WEBHOOK)
+    for key, value in {
+        "SLACK_ALERT_BOT_TOKEN": "xoxb-test", "SLACK_ALERT_CHANNEL": "C0TEST",
+        "SLACK_ALERT_TAG": "UOWNER", "SLACK_ALERT_TAG_CREDITS": "UCREDITS",
+    }.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setattr(slackAlert, "_post", fakePost)
     monkeypatch.setattr(slackAlert, "_redisClient", lambda: _FakeAlertRedis(keys, state))
     monkeypatch.setattr(slackAlert, "_localQuietUntil", {})

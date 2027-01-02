@@ -19,14 +19,10 @@ __all__ = ["ReconciliationTask"]
 
 from api.commons import client
 from utils.logger import logger
-from utils.slackAlert import postSlackAlert
+from utils.slackAlert import JOBS, PAYMENTS, postSlackAlert, resolveSlackAlert
 import razorpay
 import datetime
 import os
-
-# Anomalies that persist repost every 6 hours as a reminder.
-_SLACK_REPEAT_SECONDS = 6 * 3600
-
 
 _STALE_THRESHOLD_MINUTES = 30
 _BATCH_LIMIT = 50
@@ -241,19 +237,20 @@ class ReconciliationTask:
             logger.error(f"Anomaly report generation failed: {e}")
             postSlackAlert(
                 "reconciliation:reportFailed",
-                f":warning: The reconciliation anomaly report failed ({type(e).__name__}), so payment "
+                JOBS,
+                f"The reconciliation anomaly report failed ({type(e).__name__}), so payment "
                 "anomalies are not being checked. Details in the Railway logs.",
-                _SLACK_REPEAT_SECONDS,
             )
             return {"totalAnomalies": 0, "error": str(e)}
 
+        resolveSlackAlert("reconciliation:reportFailed")
         if summary.get("totalAnomalies", 0) > 0:
             logger.warning(f"Reconciliation anomalies detected: {summary}")
             postSlackAlert(
                 "reconciliation:anomalies",
-                f":rotating_light: Reconciliation found {summary['totalAnomalies']} payment anomalies. "
+                PAYMENTS,
+                f"Reconciliation found {summary['totalAnomalies']} payment anomalies. "
                 "Details in billing_events (reconciliation.anomaly_report) and the Railway logs.",
-                _SLACK_REPEAT_SECONDS,
             )
             try:
                 # No user: billing_events.user_id references Users, and this row belongs to no one.
@@ -266,5 +263,7 @@ class ReconciliationTask:
                 }).execute()
             except Exception as e:
                 logger.error(f"Saving the reconciliation anomaly report failed: {e}")
+        else:
+            resolveSlackAlert("reconciliation:anomalies")
 
         return summary
