@@ -317,8 +317,8 @@ async def _reviewPages(store, batchId: str, columns: list[str], pages: list[dict
         index, result = page["page_index"], page["page_result"]
         try:
             photo = await asyncio.to_thread(store.downloadPhoto, page["storage_path"])
-            issues = await extractor.reviewPage(base64.b64encode(photo).decode("ascii"), columns, result["rows"])
-            findings = pageFindings(columns, result["rows"], issues)
+            answer = await extractor.reviewPage(base64.b64encode(photo).decode("ascii"), columns, result["rows"])
+            findings = pageFindings(columns, result["rows"], answer["issues"], answer.get("photoRows"))
             # Counted before it is stored: a stop cannot end a save that has begun, and must not mark its page as failed.
             checked[index] = len(findings)
             stored = await asyncio.to_thread(store.saveReview, batchId, index, {**result, "review": {"state": "done", "findings": findings}})

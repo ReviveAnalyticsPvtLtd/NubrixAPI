@@ -33,7 +33,7 @@ class FakeExtractor:
         return int(base64.b64decode(b64Image).decode().split("-")[1])
 
     async def reviewPage(self, b64Image, columns, rows):
-        """The page's answer: issues (none by default), an exception, or a function to await for either."""
+        """The page's answer: issues (none by default), a whole answer, an exception, or a function to await for either."""
         index = self._index(b64Image)
         self.calls.append((index, columns, rows))
         answer = self.answers.get(index, [])
@@ -41,7 +41,7 @@ class FakeExtractor:
             answer = await answer()
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return answer if isinstance(answer, dict) else {"photoRows": [], "issues": answer}
 
     async def readPage(self, b64Image, columns=None):
         index = self._index(b64Image)
@@ -466,7 +466,7 @@ def test_a_failed_batch_sends_no_job(monkeypatch):
 # the automatic review, the job
 HEADINGS, ROWS = ["Item", "Qty"], [["Tea", "7"], ["Rice", "2"]]
 ISSUE = {"row": "r2", "column": "Qty", "problem": "misread", "seen": "3", "reason": "Photo shows 3, not 2"}
-FOUND = {"row": 1, "col": 1, "problem": "misread", "seen": "3", "reason": "Photo shows 3, not 2"}
+FOUND = {"row": 1, "col": 1, "problem": "misread", "seen": "3", "reason": "Check this cell against the photo."}
 
 
 def reviewable(store, count, headings=HEADINGS, reviews=None, **values):
@@ -512,6 +512,13 @@ def test_each_waiting_page_is_checked_once_and_its_findings_are_stored():
     assert [p["page_result"] for p in store.pages(batchId)] == [
         {"rows": ROWS, "doubtful": [[0, 1]], "review": {"state": "done", "findings": [found]}} for found in (FOUND, {**FOUND, "row": 0})]
     assert review(store, batchId)[0] == []
+
+
+def test_a_row_the_photo_has_and_the_table_lacks_is_stored_as_a_finding():
+    store = FakeStore()
+    batchId = reviewable(store, 1)
+    review(store, batchId, {0: {"photoRows": [["Tea", "7"], ["Salt", "1"], ["Rice", "2"]], "issues": []}})
+    assert [(f["row"], f["col"], f["problem"]) for f in reviewsOf(store, batchId)[0]["findings"]] == [(0, None, "missing_row")]
 
 
 def test_the_review_changes_nothing_on_the_batch():

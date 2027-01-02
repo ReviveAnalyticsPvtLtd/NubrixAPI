@@ -284,7 +284,34 @@ def issue(**k):
 
 
 def test_a_finding_names_the_cell_by_its_place_on_the_page():
-    assert pageFindings(COLS, ROWS, [issue()]) == [{"row": 0, "col": 1, "problem": "misread", "seen": "2", "reason": "Photo shows 2, not 7"}]
+    assert pageFindings(COLS, ROWS, [issue()]) == [{"row": 0, "col": 1, "problem": "misread", "seen": "2", "reason": "Check this cell against the photo."}]
+
+
+@pytest.mark.parametrize("claim", [
+    issue(seen="", reason="Written as 2 in row 1"), issue(problem="does_not_add_up", seen="", reason="The Photo has 420"),
+    issue(row="r3", problem="missing_value", seen="5", reason="Qty in row 3 is 5"), issue(row="r3", problem="missing_value", seen="", reason="photo shows 5"),
+    issue(column="Item", problem="spelling", seen="Team", reason="Item in row 1 is spelled Team"), issue(column="Item", problem="spelling", seen="tea", reason="written with a small t")])
+def test_a_reason_that_says_what_the_photo_shows_is_replaced_and_the_value_stays_on_the_server(claim):
+    found = pageFindings(COLS, [*ROWS, ["Salt", "", "20"]], [claim])[0]
+    assert (found["reason"], found["seen"]) == ("Check this cell against the photo.", claim["seen"])
+
+
+def test_every_reason_of_a_cell_the_model_calls_misread_is_replaced():
+    """Its other reason speaks of the value on the photo too: "7 x 60 is 420, not 450" while the table says 420."""
+    found = pageFindings(COLS, ROWS, [issue(column="Amount", problem="does_not_add_up", seen="", reason="7 x 60 is 420, not 450"), issue(column="Amount", seen="450"), issue(problem="does_not_add_up", seen="", reason="stays")])
+    assert [f["reason"] for f in found] == ["Check this cell against the photo."] * 2 + ["stays"]
+
+
+def test_a_whole_row_is_compared_with_the_photo_as_a_row():
+    assert pageFindings(COLS, ROWS, [issue(column="", problem="repeated_row", seen="", reason="Row 1 is not in the photo")])[0]["reason"] == "Check this row against the photo."
+
+
+@pytest.mark.parametrize("problem,seen,reason", [
+    ("does_not_add_up", "420", "7 x 50 is 350, not 420"), ("impossible_value", "", "Month 13 does not exist"), ("repeated_row", "", "Row 2 repeats row 1"),
+    ("wrong_column", "Tea", "Tea is written under Qty"), ("missing_value", "", "Qty is blank; 20 / 5 is 4"), ("spelling", "7", "7 is misspelled, likely Seven")])
+def test_a_reason_that_can_be_checked_in_the_table_stays(problem, seen, reason):
+    row = "r3" if problem == "missing_value" else "r1"
+    assert pageFindings(COLS, [*ROWS, ["Salt", "", "20"]], [issue(row=row, problem=problem, seen=seen, reason=reason)])[0]["reason"] == reason
 
 
 def test_a_finding_without_a_column_means_the_whole_row():
@@ -311,12 +338,57 @@ def test_only_a_misread_is_dropped_for_an_equal_value():
     assert len(pageFindings(COLS, ROWS, [issue(problem="does_not_add_up", seen="7")])) == 1
 
 
+SALES = [["10/12/26", "Asha", "Tea", "40"], ["10/12/26", "Ravi", "Salt", "22"], ["11/12/26", '"', "Soap", "30"], ["12/12/26", "Asha", "Rice", "80"]]
+ON_PHOTO = [["10/12/26", "Asha"], ["10/12/26", "Ravi"], ["11/12/26", '"'], ["12/12/26", "Asha"]]
+
+
+@pytest.mark.parametrize("lost,places", [
+    ([1], ["below row 1"]), ([3], ["below row 3"]), ([0], ["above row 1"]), ([0, 1], ["above row 1"]), ([1, 2], ["below row 1"]), ([1, 3], ["below row 1", "below row 2"])])
+def test_a_row_of_the_photo_that_is_not_in_the_table_is_pointed_at_by_its_neighbour(lost, places):
+    table = [row for r, row in enumerate(SALES) if r not in lost]
+    found = pageFindings(["Date", "Name", "Item", "Amount"], table, [], ON_PHOTO)
+    assert [f["reason"] for f in found] == [f"One or more rows may be missing {place}. Check the photo." for place in places]
+    assert [f["row"] for f in found] == [int(place[-1]) - 1 for place in places]
+    assert all((f["col"], f["problem"], f["seen"]) == (None, "missing_row", "") for f in found)
+
+
+@pytest.mark.parametrize("table,photo", [
+    (SALES, ON_PHOTO),
+    ([SALES[0], ["10/12/26", "Rani", "Salt", "22"], *SALES[2:]], ON_PHOTO),   # a misread name is not a lost row
+    ([SALES[0], *SALES], ON_PHOTO), (SALES, ON_PHOTO[:2]), (SALES, []), (SALES, None), (SALES, ["Asha", [], [None, 5], ["", " "], *ON_PHOTO])])
+def test_a_table_with_every_row_of_the_photo_gets_no_missing_row(table, photo):
+    assert pageFindings(["Date", "Name", "Item", "Amount"], table, [], photo) == []
+
+
+@pytest.mark.parametrize("column", ["", "Item"])
+def test_a_missing_value_where_nothing_is_blank_is_left_out(column):
+    """The model's other name for a lost row, often with what it says; photoRows shows the row and its place."""
+    lost = issue(column=column, problem="missing_value", seen="Salt", reason="Row for Salt is missing")
+    assert [f["problem"] for f in pageFindings(COLS, ROWS, [lost], [["Salt", "1"], ["Tea", "7"], ["Rice", "2"]])] == ["missing_row"]
+
+
+def test_a_value_written_another_way_is_still_the_same_row():
+    table = [SALES[0], *SALES[2:]]
+    found = pageFindings(["Date", "Name", "Item", "Amount"], table, [], [*ON_PHOTO[:2], ["11-12-2026", '"'], ["12-12-2026", "ASHA"]])
+    assert [f["row"] for f in found] == [0]
+
+
+def test_one_of_two_equal_rows_that_is_lost_is_noticed():
+    assert [f["row"] for f in pageFindings(COLS, ROWS, [], [["Tea", "7"], ["Tea", "7"], ["Rice", "2"]])] == [0]
+
+
+def test_a_lost_first_row_of_a_later_page_names_that_page_s_first_row():
+    found = pageFindings(COLS, ROWS, [], [["Salt", "1"], ["Tea", "7"], ["Rice", "2"]])
+    answer = reviewAnswer([{"page_index": 2, "review": done(*found)}], PLACES, late=False)
+    assert answer["findings"] == [{"rowIndex": 4, "colIndex": None, "problem": "missing_row", "reason": "One or more rows may be missing above row {row:4}. Check the photo."}]
+
+
 def test_braces_in_a_reason_are_left_out_because_the_server_marks_rows_with_them():
-    assert pageFindings(COLS, ROWS, [issue(reason="{row:5} is {2}")])[0]["reason"] == "row:5 is 2"
+    assert pageFindings(COLS, ROWS, [issue(problem="does_not_add_up", reason="{row:5} is {2}")])[0]["reason"] == "row:5 is 2"
 
 
 def test_a_reason_is_one_line_of_at_most_160_characters():
-    assert pageFindings(COLS, ROWS, [issue(reason="a\n" + "b" * 300)])[0]["reason"] == ("a " + "b" * 300)[:160]
+    assert pageFindings(COLS, ROWS, [issue(problem="does_not_add_up", reason="a\n" + "b" * 300)])[0]["reason"] == ("a " + "b" * 300)[:160]
 
 
 def test_a_heading_with_a_line_break_is_still_found():

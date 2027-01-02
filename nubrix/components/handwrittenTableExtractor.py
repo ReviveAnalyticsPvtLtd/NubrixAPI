@@ -35,8 +35,10 @@ _TRANSIENT = ("429", "500", "502", "503", "504", "rate limit", "ratelimit", "rat
               "timed out", "connection", "overloaded", "resource_exhausted", "internal")
 
 _TEXT = {"type": "string"}
-_PROBLEMS = ["misread", "missing_value", "wrong_column", "does_not_add_up", "impossible_value", "spelling", "repeated_row", "missing_row"]
-REVIEW_SCHEMA = {"type": "object", "required": ["issues"], "properties": {"issues": {"type": "array", "items": {
+_PROBLEMS = ["misread", "missing_value", "wrong_column", "does_not_add_up", "impossible_value", "spelling", "repeated_row"]
+# photoRows comes first, so the rows are listed before the table is judged
+REVIEW_SCHEMA = {"type": "object", "required": ["photoRows", "issues"], "properties": {
+    "photoRows": {"type": "array", "items": {"type": "array", "items": _TEXT}}, "issues": {"type": "array", "items": {
     "type": "object", "required": ["row", "column", "problem", "seen", "reason"],
     "properties": {"row": _TEXT, "column": _TEXT, "problem": {"type": "string", "enum": _PROBLEMS}, "seen": _TEXT, "reason": _TEXT}}}}}
 
@@ -145,8 +147,8 @@ class HandwrittenTableExtractor:
                 logger.warning(f"HandwrittenTableExtractor: unusable reply at {maxTokens} tokens ({type(e).__name__}).")
         raise PageUnreadable("no usable reply after the larger token limit")
 
-    async def reviewPage(self, b64Image: str, columns: list[str], rows: list[list[str]]) -> list:
-        """What the model says should be checked on a page that was read, as it answered: scanDrafts.pageFindings filters it.
+    async def reviewPage(self, b64Image: str, columns: list[str], rows: list[list[str]]) -> dict:
+        """The model's check of a page that was read, as it answered: {"photoRows", "issues"}, for scanDrafts.pageFindings.
         An unusable answer is not asked for again (PageUnreadable): the review is an extra."""
         from utils.llm import getLangfuseConfig
         # only tabs and line breaks become a space: two headings can differ in their other spaces
@@ -155,20 +157,22 @@ class HandwrittenTableExtractor:
         messages = [
             SystemMessage(content=self.reviewPrompt),
             HumanMessage(content=[
-                {"type": "text", "text": f"The table:\n{table}"},
+                # the photo first: after the table, the model takes the table's rows for those of the photo
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64Image}"}},
+                {"type": "text", "text": f"The table:\n{table}"},
             ]),
         ]
         config = getLangfuseConfig(trace_name="HandwrittenTableExtractor-ReviewPage", projectId=self.projectId, userId=self.userId) or None
         llm = self._llm(self.settings["maxTokens"], response_json_schema=REVIEW_SCHEMA, thinking_level="low", timeout=60, max_retries=1)
         response = await self._invoke(llm, messages, config)
         try:
-            issues = json.loads(PdfTableExtractor._responseToText(response))["issues"]
+            answer = json.loads(PdfTableExtractor._responseToText(response))
+            issues = answer["issues"]
         except (ValueError, TypeError, KeyError) as e:
             raise PageUnreadable("unusable review answer") from e
         if not isinstance(issues, list):
             raise PageUnreadable("unusable review answer")
-        return issues
+        return answer
 
     async def _invoke(self, llm, messages, config):
         """Call the model. Transient faults are retried; a refused key or model stops the batch (ReadingServiceDown);
